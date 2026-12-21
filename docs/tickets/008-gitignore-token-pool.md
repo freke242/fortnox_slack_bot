@@ -1,6 +1,6 @@
 # 008 — Ignore `fortnox_token_pool.json` in `.gitignore`
 
-**Status:** Open
+**Status:** Done
 **Priority:** P1
 **Branch:** `stability_fixes`
 **Files:** `.gitignore`
@@ -30,3 +30,10 @@ A careless `git add -A` would commit live tokens.
 ## Notes
 
 This is a local-safety fix only; production still uses the database.
+
+## Resolution (2026-12-21)
+
+- Added `fortnox_token_pool.json` and `fortnox_tokens.bootstrap.json` to
+  `.gitignore`.
+- `git status` is clean with the local pool file present.
+

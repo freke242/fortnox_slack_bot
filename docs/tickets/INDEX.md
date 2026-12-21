@@ -27,23 +27,25 @@ the `token_system` branch (`e360473`).
 
 | ID | Ticket | Priority | Status |
 |---|---|---|---|
-| [001](001-socket-mode-watchdog.md) | Socket-mode watchdog with admin alert | P0 | Open |
-| [002](002-upgrade-slack-sdk.md) | Upgrade slack-bolt / slack_sdk | P0 | Open |
-| [003](003-remove-force-token-from-env.md) | Remove `FORCE_TOKEN_FROM_ENV` override | P0 | Open |
-| [004](004-one-shot-token-bootstrap.md) | One-shot token bootstrap script + runbook | P0 | Open |
+| [001](001-socket-mode-watchdog.md) | Socket-mode watchdog with admin alert | P0 | Done |
+| [002](002-upgrade-slack-sdk.md) | Upgrade slack-bolt / slack_sdk | P0 | Done |
+| [003](003-remove-force-token-from-env.md) | Remove `FORCE_TOKEN_FROM_ENV` override | P0 | Done |
+| [004](004-one-shot-token-bootstrap.md) | One-shot token bootstrap script + runbook | P0 | In progress |
 | [005](005-reconnect-backoff.md) | Exponential backoff with jitter for reconnects | P1 | Open |
 | [006](006-stop-token-logging.md) | Stop logging token fragments | P1 | Open |
 | [007](007-startup-refresh-retries.md) | Bounded retries on startup token-refresh failure | P1 | Open |
-| [008](008-gitignore-token-pool.md) | Ignore `fortnox_token_pool.json` in `.gitignore` | P1 | Open |
+| [008](008-gitignore-token-pool.md) | Ignore `fortnox_token_pool.json` in `.gitignore` | P1 | Done |
 | [009](009-healthz-endpoint.md) | Add `/healthz` endpoint | P2 | Open |
 | [010](010-unit-tests-watchdog.md) | Unit tests for watchdog and backoff logic | P2 | Open |
 | [011](011-release-v1-0-1.md) | Release v1.0.1 and verify in production | P0 | Open |
 
 ## Progress
 
-- Done: 0 / 11
-- P0 remaining: 5
-- P1 remaining: 4
+- Done: 4 / 11
+- In progress: 1 (004)
+- Open: 6
+- P0 remaining: 2 (004 in progress, 011 open)
+- P1 remaining: 3
 - P2 remaining: 2
 
 ## How to update a ticket

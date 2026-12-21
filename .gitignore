@@ -4,6 +4,8 @@
 # Token storage (contains OAuth tokens)
 fortnox_tokens.json
 fortnox_tokens.tmp
+fortnox_tokens.bootstrap.json
+fortnox_token_pool.json
 
 # Python
 __pycache__/

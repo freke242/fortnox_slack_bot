@@ -78,13 +78,15 @@ fortnox_slack_bot/
 ├── src/                        # Source code package
 │   ├── bot.py                 # Main Slack bot application
 │   ├── fortnox_client.py      # Fortnox API client (with pagination)
-│   └── token_manager.py       # Token persistence handler
+│   ├── token_manager.py       # Token persistence handler
+│   └── socket_watchdog.py     # Restarts the process when Socket Mode wedges
 ├── tests/                      # Test suite
 │   ├── test_fortnox.py        # API connection test
 │   ├── test_horeca_lookup.py  # HoReCa price list test
 │   └── test_*.py              # Other tests
 ├── scripts/                    # Utility scripts
 │   ├── get_fortnox_token.py   # OAuth token generator
+│   ├── bootstrap_tokens.py    # Seed/replace stored tokens from env (one-shot)
 │   ├── refresh_token.py       # Manual token refresh
 │   └── setup.sh               # Initial setup script
 ├── docs/                       # Documentation
@@ -167,9 +169,17 @@ Fortnox **only allows ONE active OAuth session per application**. When you gener
 
 **Token Management Files:**
 - `src/token_manager.py` - Handles reading/writing tokens with thread-safe locking
+- `src/socket_watchdog.py` - Hard-exits the process when Socket Mode stays down (Railway restarts it)
 - `fortnox_tokens.json` - Stores current access_token and refresh_token locally (created automatically)
 - `scripts/get_fortnox_token.py` - ⚠️ **PRODUCTION ONLY** - Generates initial tokens via OAuth flow
+- `scripts/bootstrap_tokens.py` - One-shot seed/replace of stored tokens from env (`--replace` required for existing storage)
 - `scripts/sync_tokens.sh` - Syncs tokens from production to local file (uses `railway ssh -- cat /data/fortnox_tokens.json > fortnox_tokens.json` under the hood)
+
+**Env vars are a seed only.** `initialize_from_env()` writes them only when
+storage is empty. There is no force-overwrite flag: restarting never replaces
+live tokens (Fortnox rotates the refresh token on every refresh, so env
+values go stale). Use `scripts/bootstrap_tokens.py --replace` when a dead
+stored token must be replaced.
 
 ### Fortnox API Pagination
 The `fortnox_client.py` implements automatic pagination:
@@ -196,12 +206,19 @@ The `fortnox_client.py` implements automatic pagination:
 ## 🐛 Common Issues
 
 ### "invalid_grant" or "Invalid refresh token" error
-**Cause**: Refresh token rotation - Fortnox issued a new refresh token that wasn't saved
-**Solution**: 
-1. Token file system now handles this automatically (as of 2025-10-25)
-2. If you see this error, regenerate tokens: `./venv/bin/python scripts/get_fortnox_token.py`
-3. Restart the bot - it will create `fortnox_tokens.json` automatically
-4. On Railway: Make sure environment variables are set (used for initial migration only)
+**Cause**: Refresh token rotation - Fortnox issued a new refresh token that wasn't saved, or the env seed is stale
+**Solution**:
+1. Get a fresh pair: `./venv/bin/python scripts/get_fortnox_token.py`
+2. Update `FORTNOX_*` in Railway (harmless: env never overwrites existing storage)
+3. Replace the stored pair once:
+   `python scripts/bootstrap_tokens.py --replace`
+   (via a temporary Railway start command or `railway ssh`)
+4. Restart the bot and check for "Access token refreshed successfully"
+
+**Socket Mode wedge (bot alive but deaf):** `src/socket_watchdog.py` exits
+the process after 180s without a healthy session so Railway starts a clean
+container. If the bot is not responding but logs show `BrokenPipeError`
+reconnect loops, redeploy/restart the service.
 
 ### "Command 'python' not found"
 **Solution**: Use `./venv/bin/python` instead of `python`
@@ -248,6 +265,19 @@ The `fortnox_client.py` implements automatic pagination:
 ---
 
 ## 🚀 Recent Changes
+
+### 2026-12-21: Socket Mode watchdog & safe token seeding
+- **Socket Mode watchdog** (`src/socket_watchdog.py`): exits the process
+  (code 42) after 180s without a healthy session. Fixes the bolt-python
+  #1669 reconnect loop where the SDK never returns from `handler.start()`
+  and the bot stays alive but deaf until manually restarted. Sends an admin
+  alert before exiting.
+- **Dependency upgrade**: `slack-bolt==1.31.2`, `slack_sdk==3.52.0`
+  (includes upstream Socket Mode reconnect fixes).
+- **Removed `FORCE_TOKEN_FROM_ENV`**: env tokens are now a first-run seed
+  only. A restart can no longer overwrite live tokens with stale values.
+- **`scripts/bootstrap_tokens.py`**: explicit one-shot replace path
+  (`--replace`), validates via a real refresh before writing.
 
 ### 2025-10-25: Token Rotation Fix (Critical)
 - **Fixed refresh token rotation bug**: Bot now properly handles Fortnox token rotation

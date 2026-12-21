@@ -1,6 +1,6 @@
 # 003 — Remove `FORCE_TOKEN_FROM_ENV` override
 
-**Status:** Open
+**Status:** Done
 **Priority:** P0
 **Branch:** `stability_fixes`
 **Files:** `src/bot.py`, `.env.example`, `docs/AGENTS.md`,
@@ -43,3 +43,16 @@ to `false` before redeploying.
 See the runbook in [004](004-one-shot-token-bootstrap.md). The short version:
 re-authorize, update the env vars (now harmless), then run
 `python scripts/bootstrap_tokens.py --replace` once.
+
+## Resolution (2026-12-21)
+
+- Removed the `FORCE_TOKEN_FROM_ENV` branch from `src/bot.py`.
+- `initialize_from_env()` now checks durable storage only via the new
+  `TokenManager.load_stored_tokens()`; env fallback in `load_tokens()` is
+  unchanged for runtime reads.
+- Removed the variable from `.env.example`; AGENTS/RAILWAY/changelog updated.
+- Verified: empty temp storage seeds from env and writes; a second call
+  skips; existing storage is never overwritten.
+- Railway production variable still exists (`false`); delete it when
+  convenient — the code ignores it now.
+

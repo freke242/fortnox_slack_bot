@@ -19,6 +19,7 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from src.fortnox_client import FortnoxClient, FortnoxRateLimitError
 from src.token_manager import TokenManager
+from src.socket_watchdog import run_watchdog
 
 # Configure logging with split streams for Railway
 # INFO/DEBUG → stdout (blue), ERROR/WARNING/CRITICAL → stderr (red)
@@ -673,6 +674,51 @@ def handle_message_events(body, logger):
     logger.debug(f"Message event received: {body}")
 
 
+def _post_admin_alert(text: str) -> None:
+    """Send an admin alert. Never raises and never blocks for long."""
+    admin_channel = os.environ.get("SLACK_ADMIN_CHANNEL_ID")
+    if not admin_channel:
+        logger.warning("⚠️  SLACK_ADMIN_CHANNEL_ID not set - cannot send admin alert")
+        return
+    try:
+        original_timeout = app.client.timeout
+        app.client.timeout = 5
+        try:
+            app.client.chat_postMessage(channel=admin_channel, text=text)
+        finally:
+            app.client.timeout = original_timeout
+        logger.info("📨 Admin alert sent")
+    except Exception as e:
+        logger.error(f"❌ Failed to send admin alert: {e}")
+
+
+def _run_socket_watchdog(handler, stop_event):
+    """
+    Exit the process when the Socket Mode session stays down too long.
+
+    The hard exit inside run_watchdog() is deliberate: the SDK reconnect loop
+    never returns from handler.start(), and sys.exit() from this thread would
+    not stop the process. A fresh container is the only known cure for the
+    stale-socket state.
+    """
+    def get_connected():
+        try:
+            return handler.client.is_connected()
+        except Exception as e:
+            logger.debug(f"Watchdog: is_connected() failed: {e}")
+            return False
+
+    def on_stuck(down_for):
+        _post_admin_alert(
+            "⚠️ *Socket Mode is stuck.*\n"
+            f"No healthy Slack session for {int(down_for)}s, so the bot "
+            "is restarting itself. Slash commands should work again "
+            "shortly. If this repeats, check the Railway logs."
+        )
+
+    run_watchdog(get_connected, on_stuck, stop_event)
+
+
 def start_bot_with_reconnection():
     """
     Start the bot with automatic reconnection handling.
@@ -702,8 +748,22 @@ def start_bot_with_reconnection():
 
             logger.info(f"🔌 Starting Socket Mode handler (attempt #{reconnect_count})...")
 
-            # Start the handler - this blocks until connection drops
-            handler.start()
+            # Watchdog: handler.start() blocks forever while the SDK retries,
+            # so nothing else can detect a wedged socket.
+            watchdog_stop = threading.Event()
+            watchdog = threading.Thread(
+                target=_run_socket_watchdog,
+                args=(handler, watchdog_stop),
+                name="socket-mode-watchdog",
+                daemon=True,
+            )
+            watchdog.start()
+
+            try:
+                # Start the handler - this blocks until connection drops
+                handler.start()
+            finally:
+                watchdog_stop.set()
 
             # If we get here, connection was closed
             elapsed = time.time() - start_time
@@ -750,21 +810,12 @@ if __name__ == "__main__":
             logger.error("Please check your .env file")
             exit(1)
         
-        # Initialize token file from environment variables if it doesn't exist
-        # This migrates from env-based tokens to file-based tokens
+        # Initialize token file from environment variables if it doesn't exist.
+        # This is a seed for first run only: existing storage is never
+        # overwritten (use scripts/bootstrap_tokens.py --replace to replace
+        # dead tokens deliberately).
         logger.info("Checking token storage...")
-        # If FORCE_TOKEN_FROM_ENV is set, always override storage with env vars
-        if os.environ.get("FORCE_TOKEN_FROM_ENV", "").lower() in ("1", "true", "yes"):
-            logger.info("🔄 FORCE_TOKEN_FROM_ENV set - overriding stored tokens with env vars")
-            env_access = os.environ.get("FORTNOX_ACCESS_TOKEN")
-            env_refresh = os.environ.get("FORTNOX_REFRESH_TOKEN")
-            if env_access and env_refresh:
-                token_manager.save_tokens(env_access, env_refresh)
-                logger.info("✅ Tokens overwritten from environment variables")
-            else:
-                logger.error("❌ FORCE_TOKEN_FROM_ENV set but env vars are missing")
-                exit(1)
-        elif not token_manager.initialize_from_env():
+        if not token_manager.initialize_from_env():
             logger.warning("⚠️  Could not initialize token file from environment")
             logger.warning("    Attempting to use existing token file...")
         

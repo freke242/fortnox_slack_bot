@@ -128,26 +128,29 @@ class TokenManager:
         Returns:
             dict with 'access_token' and 'refresh_token' keys, or None if not found
         """
-        # Try database first if configured
+        tokens = self.load_stored_tokens()
+        if tokens:
+            return tokens
+
+        # Final fallback: try environment variables
+        logger.info("No tokens in storage, trying environment variables fallback...")
+        return self._read_from_env()
+
+    def load_stored_tokens(self) -> Optional[Dict[str, str]]:
+        """
+        Load tokens from durable storage only (database or file).
+
+        Unlike load_tokens(), this never falls back to environment variables,
+        so callers can tell "nothing stored yet" apart from "env seed exists".
+        """
         if USE_DATABASE:
             tokens = self._read_from_db()
             if tokens:
                 return tokens
-            
-            # Database configured but no tokens found - try file fallback
             logger.info("Database has no tokens, trying file fallback...")
-            tokens = self._read_from_file()
-            if tokens:
-                return tokens
-        else:
-            # No database configured, use file
-            tokens = self._read_from_file()
-            if tokens:
-                return tokens
-        
-        # Final fallback: try environment variables
-        logger.info("No tokens in storage, trying environment variables fallback...")
-        return self._read_from_env()
+            return self._read_from_file()
+
+        return self._read_from_file()
     
     def _read_from_env(self) -> Optional[Dict[str, str]]:
         """Read tokens from environment variables (final fallback)"""
@@ -297,8 +300,9 @@ class TokenManager:
         Returns:
             True if successful or storage already exists
         """
-        # Check if tokens already exist
-        existing_tokens = self.load_tokens()
+        # Check if tokens already exist in durable storage (ignore the env
+        # fallback: an env seed is exactly what should be written here).
+        existing_tokens = self.load_stored_tokens()
         if existing_tokens:
             logger.info("Tokens already exist in storage, skipping initialization from env")
             return True

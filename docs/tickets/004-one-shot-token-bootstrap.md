@@ -1,6 +1,6 @@
 # 004 — One-shot token bootstrap script + runbook
 
-**Status:** Open
+**Status:** In progress
 **Priority:** P0
 **Branch:** `stability_fixes`
 **Files:** `scripts/bootstrap_tokens.py` (new), `docs/RAILWAY_DEPLOYMENT.md`,
@@ -59,3 +59,18 @@ cannot be left enabled by accident.
 
 - Local file storage with a scratch `TOKEN_FILE`.
 - Staging DB (read-only) refuses to run.
+
+## Resolution (2026-12-21, partial)
+
+- Implemented `scripts/bootstrap_tokens.py` with `--replace`, `--dry-run`,
+  readonly refusal, storage-vs-env detection, refresh-then-save validation,
+  and a fallback file if the storage write fails.
+- Runbook added to `docs/RAILWAY_DEPLOYMENT.md`; `.env.example` and
+  `docs/AGENTS.md` updated.
+- Verified locally: existing storage → exit 2; dry-run → exit 0 and writes
+  nothing; empty storage + missing credentials → exit 1; readonly → exit 2;
+  empty storage seeds on `initialize_from_env()`.
+- **Remaining:** exercise a real `--replace` against a fresh Fortnox grant
+  (would burn the current token, so do it during the next authorized
+  rotation) and confirm the rotated pair lands in DB + fallback file.
+

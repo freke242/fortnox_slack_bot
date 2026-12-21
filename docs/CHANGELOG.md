@@ -5,6 +5,36 @@ All notable changes to the Fortnox Slack Bot will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Socket Mode watchdog (`src/socket_watchdog.py`): exits the process after
+  180s without a healthy session so Railway restarts a clean container, and
+  sends an admin alert first. Fixes the bolt-python #1669 reconnect loop
+  (bot alive but deaf, `BrokenPipeError` on every reconnect).
+- `scripts/bootstrap_tokens.py`: explicit one-shot seed/replace of stored
+  tokens from environment variables. Refuses to overwrite existing storage
+  without `--replace`, validates the env refresh token with Fortnox before
+  writing, and supports `--dry-run`.
+- Unit-testable watchdog module (poll/threshold/exit logic) with no Slack
+  imports.
+
+### Changed
+- `slack-bolt` 1.18.1 → 1.31.2, `slack_sdk` 3.36.0 → 3.52.0 (upstream Socket
+  Mode reconnect fixes).
+- `psycopg2-binary` 2.9.9 → 2.9.11 (wheel support on newer Python).
+- `initialize_from_env()` now inspects durable storage only, so an empty
+  database/volume is seeded even when env fallback tokens exist.
+
+### Removed
+- `FORCE_TOKEN_FROM_ENV`: env tokens are a first-run seed only. A restart
+  can no longer overwrite live tokens with stale values (which would burn
+  the rotated refresh token).
+
+### Fixed
+- Restart-time token overwrite risk (would have replaced the fresh DB token
+  with the Sep 8 env snapshot during the 2026-12-21 recovery).
+
 ## [1.0.0] - 2025-09-30
 
 ### Added

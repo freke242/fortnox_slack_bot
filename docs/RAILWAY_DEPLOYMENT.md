@@ -106,13 +106,38 @@ Without volume:
 - Make sure SLACK_APP_TOKEN is correct (Socket Mode)
 
 ### Token refresh fails (invalid_grant error)
-**This should no longer happen with the new token file system!**
 
-If you still see this:
-1. Run `./venv/bin/python scripts/get_fortnox_token.py` locally to get fresh tokens
-2. Update FORTNOX_REFRESH_TOKEN in Railway environment variables
-3. Redeploy (Railway will recreate `fortnox_tokens.json` from env vars)
-4. Check logs for "Checking token storage..." and "Tokens loaded from file"
+The bot keeps the rotated refresh token in storage, so a restart alone will
+not fix a dead token. The env variables are a **first-run seed only** and are
+never written over existing storage.
+
+1. Get a fresh pair (this invalidates the old grant):
+   `./venv/bin/python scripts/get_fortnox_token.py`
+2. Update `FORTNOX_ACCESS_TOKEN` / `FORTNOX_REFRESH_TOKEN` in Railway.
+3. Replace the stored pair **once**:
+   - Set the service's start command temporarily to
+     `python scripts/bootstrap_tokens.py --replace`, deploy, and check the
+     logs for `Tokens written to`; or
+   - run it over `railway ssh` (add a key with `railway ssh keys add` first).
+4. Remove the temporary start command and redeploy.
+5. Check logs for "Access token refreshed successfully".
+
+The script validates the env refresh token with Fortnox before writing, and
+refuses to overwrite existing storage without `--replace`. A stale env token
+therefore fails without touching the working one.
+
+### Restoring tokens on a fresh environment
+
+With empty storage (new database or volume) the bot seeds itself from
+`FORTNOX_ACCESS_TOKEN` / `FORTNOX_REFRESH_TOKEN` on boot. No flag needed. Logs
+show `Initializing ... storage from environment variables...`.
+
+If you ever need to replace tokens manually without the bot running:
+
+```bash
+python scripts/bootstrap_tokens.py --dry-run   # show what would happen
+python scripts/bootstrap_tokens.py --replace   # validate, write, rotate
+```
 
 ### Rate limit errors
 - Bot automatically handles rate limits

@@ -1,9 +1,9 @@
 certifi==2025.8.3
 charset-normalizer==3.4.3
 idna==3.10
-psycopg2-binary==2.9.9
+psycopg2-binary==2.9.11
 python-dotenv==1.0.0
 requests==2.31.0
-slack-bolt==1.18.1
-slack_sdk==3.36.0
+slack-bolt==1.31.2
+slack_sdk==3.52.0
 urllib3==2.5.0

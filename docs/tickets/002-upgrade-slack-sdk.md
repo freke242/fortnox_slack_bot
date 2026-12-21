@@ -1,6 +1,6 @@
 # 002 — Upgrade slack-bolt / slack_sdk
 
-**Status:** Open
+**Status:** Done
 **Priority:** P0
 **Branch:** `stability_fixes`
 **Files:** `requirements.txt`
@@ -41,3 +41,12 @@ odds but does **not** replace the watchdog.
 
 The v2.0.0 branch has the same dependency bump; keep the pins identical if
 that work is ever merged.
+
+## Resolution (2026-12-21)
+
+- Bumped to `slack-bolt==1.31.2`, `slack_sdk==3.52.0`; also
+  `psycopg2-binary==2.9.11` (2.9.9 has no wheel on newer local Python).
+- `SocketModeHandler.client.is_connected()` and all handler signatures
+  verified; `src/` compiles and imports.
+- Runtime validation (connect + slash command) is part of ticket 011.
+

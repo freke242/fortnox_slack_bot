@@ -1,9 +1,9 @@
 # 001 — Socket-mode watchdog with admin alert
 
-**Status:** Open
+**Status:** Done
 **Priority:** P0
 **Branch:** `stability_fixes`
-**Files:** `src/bot.py`
+**Files:** `src/bot.py`, `src/socket_watchdog.py`
 **Depends on:** none
 
 ## Problem
@@ -46,3 +46,16 @@ guarantee a new container, which is why it "killed the bot".
 - Unit-level: fake handler test (see [010](010-unit-tests-watchdog.md)).
 - Staging: kill the socket (block egress or stop the network namespace) and
   confirm the container restarts automatically and Slack reconnects.
+
+## Resolution (2026-12-21)
+
+- Added `src/socket_watchdog.py` with `is_expired()` and `run_watchdog()`
+  (injectable clock/exit), plus a thin `_run_socket_watchdog()` wrapper in
+  `src/bot.py` that posts an admin alert before `os._exit(42)`.
+- Watchdog starts with each handler and is stopped in a `finally` block.
+- Poll 15s, threshold 180s, exit code 42.
+- Verified locally with fake connected/disconnected sequences: down → exit
+  42 exactly once after 180s; healthy → no exit; recovery → timer resets;
+  boundary at 180s inclusive.
+- Staging/production drill remains part of ticket 011.
+

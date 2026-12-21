@@ -15,6 +15,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy application source code
 COPY src/ ./src/
 
+# Copy maintenance scripts (bootstrap_tokens.py is used for token recovery)
+COPY scripts/ ./scripts/
+
 # Copy deployment entrypoint
 COPY deployment/entrypoint.sh .
 
