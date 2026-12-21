@@ -1,0 +1,52 @@
+# 011 — Release v1.0.1 and verify in production
+
+**Status:** Open
+**Priority:** P0
+**Branch:** `stability_fixes` → `main`
+**Files:** `docs/CHANGELOG.md`, `requirements.txt`, version references
+**Depends on:** 001–004 (minimum); 005–010 optional
+
+## Problem
+
+The current production deployment (`main` @ `f7de5f6`) has no protection
+against the Socket Mode wedge and no safe token-replacement path. We need a
+controlled release with a soak period and a rollback plan.
+
+## Tasks
+
+- [ ] Add the v1.0.1 section to `docs/CHANGELOG.md`.
+- [ ] Confirm `railway.json` / Dockerfile still build (Python 3.11 image).
+- [ ] Deploy `stability_fixes` to **staging** first (temporary
+      `railway up --service staging` or point the service at the branch).
+- [ ] Soak on staging for 24–48h; confirm no reconnect loops and that the
+      watchdog stays quiet on a healthy idle connection.
+- [ ] Exercise the watchdog once on staging (block egress) and confirm
+      auto-restart plus the admin alert.
+- [ ] Merge `stability_fixes` → `main` and push.
+- [ ] `railway deployment redeploy --service production --yes`.
+- [ ] Verify startup logs:
+  - `Tokens read from database` (no env overwrite)
+  - `Access token refreshed successfully`
+  - `⚡️ Bolt app is running!`
+- [ ] Confirm `FORCE_TOKEN_FROM_ENV` is gone from Railway variables.
+- [ ] Watch for 24h; check for `BrokenPipeError` and watchdog trips.
+- [ ] Update every ticket + `docs/tickets/INDEX.md` status.
+
+## Rollback
+
+```bash
+git revert <merge-commit>
+git push origin main
+railway deployment redeploy --service production --yes
+```
+
+Or redeploy the previous known-good deployment
+(`dae9a998-331b-4ac9-9034-f0318177712c` was the Sep 9 build).
+
+## Acceptance criteria
+
+- [ ] Production runs v1.0.1 for ≥24h with no manual intervention.
+- [ ] Slash commands work after idle periods (the failure mode).
+- [ ] A simulated wedge triggers automatic recovery.
+- [ ] No tokens were rewritten by the deploy (refresh tail changes only via
+      normal rotation).

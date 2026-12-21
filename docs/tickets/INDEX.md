@@ -1,0 +1,54 @@
+# Engineering tickets — current version (v1.x)
+
+Fixes for the **current** bot version, based on the 2026-12-21 outage.
+Branch: `stability_fixes` (off `main` @ `f7de5f6`).
+
+**Incident summary:** production and staging both wedged in a Slack Socket
+Mode reconnect loop (`BrokenPipeError`, ~56 attempts in 10 minutes). The
+builtin `SocketModeClient` reuses the receive thread across reconnects and
+its OpenSSL state stays broken until the process restarts
+([bolt-python #1669](https://github.com/slackapi/bolt-python/issues/1669)).
+The bot was silent for ~10 minutes until a manual redeploy. This was **not**
+a Fortnox token failure.
+
+The full v2.0.0 token-pool work is **not** part of this effort; it lives on
+the `token_system` branch (`e360473`).
+
+## Status legend
+
+| Status | Meaning |
+|---|---|
+| Open | Not started |
+| In progress | Being worked on |
+| Blocked | Waiting on a decision or external action |
+| Done | Merged / verified |
+
+## Tickets
+
+| ID | Ticket | Priority | Status |
+|---|---|---|---|
+| [001](001-socket-mode-watchdog.md) | Socket-mode watchdog with admin alert | P0 | Open |
+| [002](002-upgrade-slack-sdk.md) | Upgrade slack-bolt / slack_sdk | P0 | Open |
+| [003](003-remove-force-token-from-env.md) | Remove `FORCE_TOKEN_FROM_ENV` override | P0 | Open |
+| [004](004-one-shot-token-bootstrap.md) | One-shot token bootstrap script + runbook | P0 | Open |
+| [005](005-reconnect-backoff.md) | Exponential backoff with jitter for reconnects | P1 | Open |
+| [006](006-stop-token-logging.md) | Stop logging token fragments | P1 | Open |
+| [007](007-startup-refresh-retries.md) | Bounded retries on startup token-refresh failure | P1 | Open |
+| [008](008-gitignore-token-pool.md) | Ignore `fortnox_token_pool.json` in `.gitignore` | P1 | Open |
+| [009](009-healthz-endpoint.md) | Add `/healthz` endpoint | P2 | Open |
+| [010](010-unit-tests-watchdog.md) | Unit tests for watchdog and backoff logic | P2 | Open |
+| [011](011-release-v1-0-1.md) | Release v1.0.1 and verify in production | P0 | Open |
+
+## Progress
+
+- Done: 0 / 11
+- P0 remaining: 5
+- P1 remaining: 4
+- P2 remaining: 2
+
+## How to update a ticket
+
+1. Change the ticket's `**Status:**` line to `Open`, `In progress`, `Done`
+   or `Blocked`.
+2. Update the same ticket's row in the table above.
+3. Adjust the progress counters.
