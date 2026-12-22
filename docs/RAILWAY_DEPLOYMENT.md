@@ -283,6 +283,7 @@ curl -s localhost:3000/healthz | jq
 ```json
 {
   "status": "ok",
+  "version": "1.0.1",
   "socket_connected": true,
   "last_session_established": "2026-12-22T08:10:04+00:00",
   "last_token_refresh": "2026-12-22T08:10:02+00:00",
@@ -302,6 +303,27 @@ which is a second safety net behind the in-process watchdog (ticket 001).
 The endpoint binds `0.0.0.0` and fails open: if the port is unavailable the
 bot logs a warning and keeps running.
 
+### Versioning
+
+The bot version lives in exactly one place: `src/__init__.py`
+(`__version__`). It is reported by `/bot status` and by `/healthz`
+(`"version"` in the JSON), so the answer to "which build is this?" is
+available without guessing from timestamps.
+
+Release rule: bump `__version__` in the commit you release, then tag that
+same commit:
+
+```bash
+# on main after the fast-forward
+git tag -a v1.0.1 -m "v1.0.1: Socket Mode watchdog, reconnect backoff, read-only token reload"
+git push origin v1.0.1
+```
+
+The Railway `commit` line in `/bot status` comes from
+`RAILWAY_GIT_COMMIT_SHA`; the version comes from the code. Both are shown
+because a version can be re-deployed with an extra commit on top, and a
+commit alone does not tell you what was intended.
+
 ### `/bot status` (Slack-side health)
 
 `/healthz` is HTTP only and staging has no public domain, so the same state is
@@ -310,7 +332,7 @@ also available from Slack:
 ```
 /bot status
 🟢 fortnox_bot — ansluten
-• miljö `staging` · gren `staging` · commit `f542479`
+• v1.0.1 · miljö `staging` · gren `staging` · commit `e538bc6`
 • Socket Mode: ansluten sedan 2026-12-22 09:28:21Z
 • Uptime: 18m 13s
 • Tokenlagring: read-only · Postgres — senast läst 2026-12-22 09:31:53Z

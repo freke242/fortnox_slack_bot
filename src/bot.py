@@ -25,6 +25,7 @@ from src.startup_refresh import attempt_startup_refresh
 from src.health import HealthState, start_health_server
 from src.token_reload import ReadOnlyTokenReloader
 from src.status_report import format_status
+from src import __version__
 
 # Configure logging with split streams for Railway
 # INFO/DEBUG → stdout (blue), ERROR/WARNING/CRITICAL → stderr (red)
@@ -69,7 +70,7 @@ token_manager = TokenManager()  # Manages persistent token storage
 _refresh_lock = threading.Lock()  # Prevents concurrent token refresh attempts
 
 # Health endpoint state + read-only token reloader (staging), wired at startup.
-health_state = HealthState()
+health_state = HealthState(version=__version__)
 token_reloader = None
 _current_handler = None
 
@@ -632,6 +633,7 @@ def _status_text() -> str:
 
     return format_status(
         health_state.snapshot(),
+        version=__version__,
         environment=os.environ.get("RAILWAY_SERVICE_NAME")
         or os.environ.get("ENVIRONMENT"),
         branch=os.environ.get("RAILWAY_GIT_BRANCH"),

@@ -39,6 +39,14 @@ This project uses a Python virtual environment located at `./venv/`
 - `python` (not installed on this system)
 - `python3` (uses system Python, missing dependencies)
 
+### Versioning
+
+`src/__init__.py` holds `__version__` — the only place a version is written.
+It is reported by `/healthz` and `/bot status`; never duplicate it in an env
+var. Release rule: bump it in the commit you release, fast-forward `main`,
+then tag that commit (`git tag -a v1.0.1 -m "..." && git push origin v1.0.1`).
+Tag `main`, not `staging` — staging history is rewritten during soaks.
+
 ### Required Dependencies
 All Python dependencies are installed in the virtual environment. If you need to install new packages:
 ```bash

@@ -42,10 +42,11 @@ the `token_system` branch (`e360473`).
 | [013](013-staging-readonly-db-role.md) | Read-only database role for staging | P2 | Done |
 | [014](014-egress-hardening-and-alert-targets.md) | Egress hardening evaluation + alert-target hardening | P2 | Done |
 | [015](015-bot-status-command.md) | `/bot status` health command | P2 | Done |
+| [016](016-version-number.md) | Version number as a single source of truth | P2 | Done |
 
 ## Progress
 
-- Done: 13 / 15
+- Done: 14 / 16
 - In progress: 2 (004 live replace, 011 soak/release)
 - Open: 0
 - Blocked: 0

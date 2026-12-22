@@ -43,6 +43,7 @@ def format_timestamp(value, never="aldrig"):
 def format_status(
     snapshot,
     *,
+    version=None,
     environment=None,
     branch=None,
     commit=None,
@@ -66,6 +67,8 @@ def format_status(
     lines = [f"{icon} *fortnox_bot* — {state}"]
 
     where = []
+    if version:
+        where.append(f"v{version}")
     if environment:
         where.append(f"miljö `{environment}`")
     if branch:

@@ -27,10 +27,11 @@ def _utc_now_iso():
 class HealthState:
     """Thread-safe status shared between the bot and the HTTP server."""
 
-    def __init__(self, start_time=None, clock=time.monotonic):
+    def __init__(self, start_time=None, clock=time.monotonic, version=None):
         self._clock = clock
         self._lock = threading.Lock()
         self._started_at = clock() if start_time is None else start_time
+        self.version = version
         self.socket_connected = False
         self.last_session_established = None
         self.last_token_refresh = None
@@ -62,6 +63,7 @@ class HealthState:
             uptime = max(0, int(self._clock() - self._started_at))
             return {
                 "status": "ok" if self.socket_connected else "degraded",
+                "version": self.version,
                 "socket_connected": self.socket_connected,
                 "last_session_established": self.last_session_established,
                 "last_token_refresh": self.last_token_refresh,

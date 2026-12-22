@@ -59,6 +59,7 @@ class HealthStateTests(unittest.TestCase):
             keys,
             {
                 "status",
+                "version",
                 "socket_connected",
                 "last_session_established",
                 "last_token_refresh",

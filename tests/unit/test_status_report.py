@@ -49,6 +49,7 @@ class TestFormatStatus(unittest.TestCase):
     def test_connected_readonly_status(self):
         text = format_status(
             self.snapshot(),
+            version="1.0.1",
             environment="staging",
             branch="staging",
             commit="f542479abcdef",
@@ -65,6 +66,7 @@ class TestFormatStatus(unittest.TestCase):
         self.assertIn("avstängd", text)
         self.assertIn("`U09NMKF60CD`", text)
         self.assertIn("commit `f542479`", text)
+        self.assertIn("v1.0.1", text)
         self.assertIn("Kontrollerad: 2026-12-22 12:40:00Z", text)
 
     def test_disconnected_production_status(self):
@@ -81,6 +83,10 @@ class TestFormatStatus(unittest.TestCase):
         self.assertIn("var 50:e minut", text)
         self.assertIn("aldrig", text)  # no refresh recorded yet
         self.assertIn("inte konfigurerat", text)
+
+    def test_version_line_is_omitted_when_unknown(self):
+        text = format_status({}, version=None)
+        self.assertNotIn("vNone", text)
 
     def test_minimal_snapshot_does_not_raise(self):
         text = format_status({})

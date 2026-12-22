@@ -14,16 +14,17 @@ controlled release with a soak period and a rollback plan.
 
 ## Tasks
 
-- [ ] Add the v1.0.1 section to `docs/CHANGELOG.md`.
-- [ ] Confirm `railway.json` / Dockerfile still build (Python 3.11 image).
-- [ ] Deploy `stability_fixes` to **staging** first (temporary
-      `railway up --service staging` or point the service at the branch).
+- [x] Add the v1.0.1 section to `docs/CHANGELOG.md`.
+- [x] Confirm `railway.json` / Dockerfile still build (Python 3.11 image).
+- [x] Deploy `stability_fixes` to **staging** first (`origin/staging`).
 - [ ] Soak on staging for 24–48h; confirm no reconnect loops and that the
       watchdog stays quiet on a healthy idle connection.
-- [ ] Exercise the watchdog once on staging (block egress) and confirm
-      auto-restart plus the admin alert.
-- [ ] Merge `stability_fixes` → `main` and push.
-- [ ] `railway deployment redeploy --service production --yes`.
+- [x] Exercise the watchdog once and confirm auto-restart plus the admin
+      alert (local Docker drill — Railway has no `CAP_NET_ADMIN`; see below).
+- [ ] `git merge --ff-only origin/staging` on `main`, then push (no merge
+      commit; Railway deploys `main` on push).
+- [ ] Tag the release commit `v1.0.1`
+      ([016](016-version-number.md)).
 - [ ] Verify startup logs:
   - `Tokens read from database` (no env overwrite)
   - `Access token refreshed successfully`
@@ -66,10 +67,9 @@ Or redeploy the previous known-good deployment
 - Soak started 2026-12-22 08:05 CET.
 - Outstanding before the release:
   - 24–48h soak on staging.
-  - Watchdog drill (block egress / stop the session) — needs SSH access
-    (`railway ssh keys add`) or a temporary start command.
-  - Confirm `/healthz` from inside the container, then optionally set the
-    Railway healthcheck path.
+  - Optionally set the Railway healthcheck path to `/healthz`.
+  - Tag the release commit `v1.0.1` after the fast-forward
+    ([016](016-version-number.md)).
   - Fast-forward `main` and watch the production startup logs.
 
 ### Watchdog drill attempt (2026-12-22)
