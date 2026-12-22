@@ -321,8 +321,18 @@ Notes:
 - The interactive shell runs as **root** in the container while the bot runs
   as `botuser`. That is convenient for diagnostics but do not write token
   files as root from a staging shell.
-- The slim image has no `iptables`/`nft`/`tc`; install them with `apt-get` if
-  you are doing network-fault drills (they disappear on restart).
+- The container has **no `CAP_NET_ADMIN`**, so `iptables` cannot be used even
+  as root. Railway does not expose `cap_add`/privileged mode. Do network-fault
+  drills **locally** instead:
+
+  ```bash
+  docker build -f deployment/Dockerfile -t fortnox-bot:drill .
+  docker run --rm --cap-add=NET_ADMIN --env-file drill.env fortnox-bot:drill
+  docker exec <container> sh -c "apt-get update -qq && apt-get install -y iptables"
+  ```
+
+  Keep iptables out of `deployment/Dockerfile`: the production image must not
+  carry it.
 
 ---
 
