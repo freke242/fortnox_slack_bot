@@ -93,6 +93,7 @@ actually wait on — has none.
 
 ## Shipped
 
-Implemented on `stability_fixes` and soaked on the `staging` service before
-v1.0.1; see [011](011-release-v1-0-1.md) for the deploy ids and the soak
+Implemented on `stability_fixes` in `2453c7f`, deployed to the `staging`
+service (deployment `c6945155`, 2026-12-22 09:57 UTC) for the pre-release
+soak, and included in v1.0.1. See [011](011-release-v1-0-1.md) for the soak
 window.

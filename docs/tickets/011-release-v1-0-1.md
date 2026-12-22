@@ -65,6 +65,11 @@ Or redeploy the previous known-good deployment
   lines.
 - Production untouched (`origin/main` @ `f7de5f6`, deployment `6b1b7687`).
 - Soak started 2026-12-22 08:05 CET.
+- Tickets [017](017-refresh-latency-instrumentation.md) (refresh timing),
+  [018](018-fortnox-request-timeouts.md) (data-request timeouts) and
+  [019](019-crash-safe-rotation-marker.md) (rotation marker) implemented in
+  `2453c7f` and deployed as `c6945155` (2026-12-22 09:57 UTC); the soak clock
+  restarted with that deploy.
 - Outstanding before the release:
   - 24–48h soak on staging.
   - Optionally set the Railway healthcheck path to `/healthz`.
@@ -147,5 +152,6 @@ policy ✅. Remaining work in this ticket is the soak and the release itself.
 | 2026-12-22 09:28 | `SLACK_ADMIN_CHANNEL_ID` set (`5d50f5d2`), soak restarts |
 | 2026-12-22 09:35 | `e538bc6` `/bot status` deployed (`74e29c30`), soak restarts |
 | 2026-12-22 09:42 | `3d095ff` version reporting deployed (`1d03a82e`), soak restarts |
-| 2026-12-23 09:42 | earliest 24h all-clear → fast-forward `main` (freeze pushes) |
+| 2026-12-22 09:57 | `2453c7f` refresh timing, request timeouts and rotation marker deployed (`c6945155`), soak restarts |
+| 2026-12-23 09:57 | earliest 24h all-clear → fast-forward `main` (freeze pushes) |
 
