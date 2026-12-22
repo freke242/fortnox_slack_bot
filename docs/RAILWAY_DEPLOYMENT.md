@@ -98,6 +98,45 @@ Without volume:
 - ⚠️ Token file recreated on every deploy from (potentially stale) env vars
 - ⚠️ Must update env vars manually when tokens change
 
+### Staging: read-only database role
+
+`TOKEN_STORAGE_READONLY=true` is enforced by the app only. Staging shares the
+production database and superuser credentials, so a bug or a script run with
+the env var unset could still write and burn production's refresh token.
+
+`scripts/create_readonly_db_role.py` creates a `staging_ro` role that can read
+the token tables but cannot write (it also sets
+`default_transaction_read_only=on` at the role level). The bot skips its
+`CREATE TABLE` DDL when read-only, so a read-only role starts cleanly.
+
+```bash
+# 1. Create/update the role (run inside Railway; the DB host is private)
+railway ssh --service production -- \
+  env STAGING_RO_PASSWORD='<generated>' \
+  python scripts/create_readonly_db_role.py
+
+# 2. Get the DATABASE_URL for the new role
+railway ssh --service production -- \
+  env STAGING_RO_PASSWORD='<generated>' \
+  python scripts/create_readonly_db_role.py --print-url
+
+# 3. Set DATABASE_URL on the *staging* service to that URL
+#    (keep TOKEN_STORAGE_READONLY=true), then redeploy staging.
+```
+
+The password lives only in the Railway variable store (and wherever your
+secret manager keeps it). Re-running the script rotates it; update the staging
+variable afterwards.
+
+Verify from a staging shell:
+
+```sql
+SELECT count(*) FROM fortnox_tokens;      -- works
+INSERT INTO fortnox_tokens (id, access_token, refresh_token)
+  VALUES (1, 'x', 'y');                   -- must fail: read-only transaction
+CREATE TABLE nope (id int);               -- must fail: no CREATE on schema
+```
+
 ## Troubleshooting
 
 ### Bot not responding
@@ -157,3 +196,34 @@ Check Railway dashboard regularly:
 - **Metrics**: CPU/Memory usage
 - **Logs**: Bot activity and errors
 - **Deployments**: History of all deploys
+
+### Health endpoint (`/healthz`)
+
+The bot serves a small HTTP endpoint on `$PORT` (default `3000`):
+
+```bash
+curl -s localhost:3000/healthz | jq
+```
+
+```json
+{
+  "status": "ok",
+  "socket_connected": true,
+  "last_session_established": "2026-12-22T08:10:04+00:00",
+  "last_token_refresh": "2026-12-22T08:10:02+00:00",
+  "last_token_reload": null,
+  "uptime_seconds": 4213
+}
+```
+
+- `200` while the Socket Mode session is connected, `503` otherwise.
+- `/` returns a one-line text status.
+- It exposes no tokens, environment values or internals.
+
+To use it as a Railway health check: **Settings → Healthcheck Path →
+`/healthz`**. Railway will then restart a container that reports degraded,
+which is a second safety net behind the in-process watchdog (ticket 001).
+
+The endpoint binds `0.0.0.0` and fails open: if the port is unavailable the
+bot logs a warning and keeps running.
+

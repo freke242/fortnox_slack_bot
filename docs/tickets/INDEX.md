@@ -31,24 +31,26 @@ the `token_system` branch (`e360473`).
 | [002](002-upgrade-slack-sdk.md) | Upgrade slack-bolt / slack_sdk | P0 | Done |
 | [003](003-remove-force-token-from-env.md) | Remove `FORCE_TOKEN_FROM_ENV` override | P0 | Done |
 | [004](004-one-shot-token-bootstrap.md) | One-shot token bootstrap script + runbook | P0 | In progress |
-| [005](005-reconnect-backoff.md) | Exponential backoff with jitter for reconnects | P1 | Open |
-| [006](006-stop-token-logging.md) | Stop logging token fragments | P1 | Open |
-| [007](007-startup-refresh-retries.md) | Bounded retries on startup token-refresh failure | P1 | Open |
+| [005](005-reconnect-backoff.md) | Exponential backoff with jitter for reconnects | P1 | Done |
+| [006](006-stop-token-logging.md) | Stop logging token fragments | P1 | Done |
+| [007](007-startup-refresh-retries.md) | Bounded retries on startup token-refresh failure | P1 | Done |
 | [008](008-gitignore-token-pool.md) | Ignore `fortnox_token_pool.json` in `.gitignore` | P1 | Done |
-| [009](009-healthz-endpoint.md) | Add `/healthz` endpoint | P2 | Open |
-| [010](010-unit-tests-watchdog.md) | Unit tests for watchdog and backoff logic | P2 | Open |
-| [011](011-release-v1-0-1.md) | Release v1.0.1 and verify in production | P0 | Open |
-| [012](012-staging-token-reload.md) | Reload access token from storage in read-only mode | P1 | Open |
-| [013](013-staging-readonly-db-role.md) | Read-only database role for staging | P2 | Open |
+| [009](009-healthz-endpoint.md) | Add `/healthz` endpoint | P2 | Done |
+| [010](010-unit-tests-watchdog.md) | Unit tests for watchdog and backoff logic | P2 | Done |
+| [011](011-release-v1-0-1.md) | Release v1.0.1 and verify in production | P0 | In progress |
+| [012](012-staging-token-reload.md) | Reload access token from storage in read-only mode | P1 | In progress |
+| [013](013-staging-readonly-db-role.md) | Read-only database role for staging | P2 | In progress |
 
 ## Progress
 
-- Done: 4 / 13
-- In progress: 1 (004)
-- Open: 8
-- P0 remaining: 2 (004 in progress, 011 open)
-- P1 remaining: 4
-- P2 remaining: 3
+- Done: 9 / 13
+- In progress: 4 (004 live replace, 011 soak/release, 012 staging
+  verification, 013 role apply)
+- Open: 0
+- Blocked: 0
+- P0 remaining: 2 (004 awaiting a fresh grant, 011 soak + release)
+- P1 remaining: 1 (012 staging verification)
+- P2 remaining: 1 (013 role apply)
 
 ## How to update a ticket
 

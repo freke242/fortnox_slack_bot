@@ -1,6 +1,6 @@
 # 013 — Read-only database role for staging
 
-**Status:** Open
+**Status:** In progress
 **Priority:** P2
 **Branch:** `stability_fixes`
 **Files:** `src/token_manager.py`, Railway staging variables, docs
@@ -61,3 +61,19 @@ Read-only at the database level turns "the app promises not to write" into
 - This ticket is hardening, not a blocker for [011](011-release-v1-0-1.md);
   the app-level guard plus the bootstrap script refusal already cover the
   common cases.
+
+## Resolution (2026-12-22, code done — role not yet applied)
+
+- `TokenManager._init_database()` now skips all DDL when
+  `TOKEN_STORAGE_READONLY=true`, so a read-only role starts cleanly and
+  staging logs no longer show table creation.
+- New `scripts/create_readonly_db_role.py`: idempotently creates/updates the
+  `staging_ro` role with `CONNECT`, `USAGE`, `SELECT` on
+  `fortnox_tokens`/`fortnox_token_pool`, no `CREATE` on `public`, no temp
+  tables, plus `default_transaction_read_only = on`. Supports `--dry-run`
+  and `--print-url`.
+- Documented in `docs/RAILWAY_DEPLOYMENT.md` → Token Management → Staging:
+  read-only database role, including the verification queries.
+- Remaining (ops): run the script inside Railway, set the staging service's
+  `DATABASE_URL` to the `--print-url` value, redeploy staging, and confirm
+  `INSERT`/`CREATE` are rejected by Postgres.

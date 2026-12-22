@@ -7,17 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-22
+
 ### Added
 - Socket Mode watchdog (`src/socket_watchdog.py`): exits the process after
   180s without a healthy session so Railway restarts a clean container, and
   sends an admin alert first. Fixes the bolt-python #1669 reconnect loop
   (bot alive but deaf, `BrokenPipeError` on every reconnect).
+- `/healthz` endpoint (`src/health.py`): JSON status on `$PORT` (200 while the
+  socket is connected, 503 otherwise) for external monitoring and an optional
+  Railway health check.
+- Exponential backoff with jitter for handler restarts (5s → 60s, reset after
+  a session stays up for 5 minutes).
+- Bounded startup token-refresh retries (30s/60s/120s) with a single admin
+  alert and a fast non-zero exit instead of sleeping for an hour.
+- Read-only access-token reload for staging (`src/token_reload.py`): re-reads
+  the token from durable storage on a 60s TTL and once after a 401. Never
+  refreshes or writes.
 - `scripts/bootstrap_tokens.py`: explicit one-shot seed/replace of stored
   tokens from environment variables. Refuses to overwrite existing storage
   without `--replace`, validates the env refresh token with Fortnox before
   writing, and supports `--dry-run`.
-- Unit-testable watchdog module (poll/threshold/exit logic) with no Slack
-  imports.
+- `scripts/create_readonly_db_role.py`: creates the `staging_ro` Postgres
+  role with read-only grants so staging cannot write tokens even if the
+  application guard is bypassed.
+- Unit tests for the watchdog, backoff, startup retries, health endpoint and
+  token reloader (`tests/unit/`, stdlib `unittest`, no network).
 
 ### Changed
 - `slack-bolt` 1.18.1 → 1.31.2, `slack_sdk` 3.36.0 → 3.52.0 (upstream Socket
@@ -25,15 +40,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `psycopg2-binary` 2.9.9 → 2.9.11 (wheel support on newer Python).
 - `initialize_from_env()` now inspects durable storage only, so an empty
   database/volume is seeded even when env fallback tokens exist.
+- Read-only token storage skips the `CREATE TABLE` DDL at startup (a
+  read-only role has no `CREATE` on the schema).
+- Token refresh logs print the token tail (last 4 chars) instead of a prefix.
 
 ### Removed
 - `FORCE_TOKEN_FROM_ENV`: env tokens are a first-run seed only. A restart
   can no longer overwrite live tokens with stale values (which would burn
   the rotated refresh token).
+- `time.sleep(3600)` in the startup failure path: the container now exits
+  non-zero so the platform restarts it.
+- Token/secret prefixes from the OAuth helper output and the
+  `debug_curl_command.sh` dump (it contained the encoded client secret).
 
 ### Fixed
 - Restart-time token overwrite risk (would have replaced the fresh DB token
   with the Sep 8 env snapshot during the 2026-12-21 recovery).
+- Staging's Fortnox commands failing with 401 roughly an hour after startup
+  because the access token was captured once and never reloaded.
 
 ## [1.0.0] - 2025-09-30
 

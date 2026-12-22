@@ -47,6 +47,16 @@ class FortnoxClient:
             "Content-Type": "application/json",
             "Accept": "application/json"
         })
+
+    def update_access_token(self, access_token: str) -> None:
+        """
+        Swap the access token without rebuilding the client.
+
+        Used by the read-only reload path (staging), where the token is
+        re-read from storage instead of being refreshed.
+        """
+        self.access_token = access_token
+        self.session.headers.update({"Authorization": f"Bearer {access_token}"})
     
     def initialize_price_lists(self):
         """

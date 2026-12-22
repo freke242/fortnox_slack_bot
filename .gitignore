@@ -7,6 +7,9 @@ fortnox_tokens.tmp
 fortnox_tokens.bootstrap.json
 fortnox_token_pool.json
 
+# OAuth helper debug dump (contains encoded client credentials)
+debug_curl_command.sh
+
 # Python
 __pycache__/
 *.py[cod]

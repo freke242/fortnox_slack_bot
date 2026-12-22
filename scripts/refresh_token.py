@@ -93,7 +93,7 @@ def refresh_access_token():
                 set_key(env_file, "FORTNOX_REFRESH_TOKEN", new_refresh_token)
             
             logger.info("✅ Access token refreshed successfully")
-            logger.info(f"   New token: {new_access_token[:10]}...")
+            logger.info(f"   Token tail: ...{new_access_token[-4:]}")
             logger.info(f"   Expires in: {data.get('expires_in', 'unknown')} seconds")
             
             return new_access_token

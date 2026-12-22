@@ -50,6 +50,16 @@ All Python dependencies are installed in the virtual environment. If you need to
 
 ## 🧪 Testing
 
+### Unit tests (no network, no credentials)
+
+```bash
+./venv/bin/python -m unittest discover -s tests/unit -v
+```
+
+Covers the socket watchdog, reconnect backoff, startup refresh retries,
+health endpoint and read-only token reloader. These must stay fast (<1s) and
+must not import Slack or Fortnox clients.
+
 ### Test Fortnox API Connection
 To test the Fortnox API integration:
 ```bash
@@ -79,14 +89,20 @@ fortnox_slack_bot/
 │   ├── bot.py                 # Main Slack bot application
 │   ├── fortnox_client.py      # Fortnox API client (with pagination)
 │   ├── token_manager.py       # Token persistence handler
-│   └── socket_watchdog.py     # Restarts the process when Socket Mode wedges
+│   ├── socket_watchdog.py     # Restarts the process when Socket Mode wedges
+│   ├── reconnect_backoff.py   # Exponential backoff for handler restarts
+│   ├── startup_refresh.py     # Bounded retries for startup token refresh
+│   ├── token_reload.py        # Read-only token reload (staging)
+│   └── health.py              # /healthz endpoint
 ├── tests/                      # Test suite
+│   ├── unit/                  # Fast stdlib unittest suite (no network)
 │   ├── test_fortnox.py        # API connection test
 │   ├── test_horeca_lookup.py  # HoReCa price list test
 │   └── test_*.py              # Other tests
 ├── scripts/                    # Utility scripts
 │   ├── get_fortnox_token.py   # OAuth token generator
 │   ├── bootstrap_tokens.py    # Seed/replace stored tokens from env (one-shot)
+│   ├── create_readonly_db_role.py  # staging_ro Postgres role for staging
 │   ├── refresh_token.py       # Manual token refresh
 │   └── setup.sh               # Initial setup script
 ├── docs/                       # Documentation
@@ -122,6 +138,40 @@ COPY fortnox_client.py .
 to:
 ```dockerfile
 COPY *.py .
+```
+
+#### ⚠️ Railway CLI: never pipe output into `head`/`grep -q`
+
+`railway` is a Rust binary built with `panic=abort`, and Rust ignores
+`SIGPIPE`. When a downstream command exits early (`head -n`, `grep -q`, a
+pager you quit), the next write to the closed pipe fails with `EPIPE` and
+`println!` panics → the CLI dies with **SIGABRT** and dumps a core file.
+The shell reports the *consumer's* exit status, so the call looks successful
+while `railway` actually crashed and you only got a truncated slice.
+
+This is an upstream bug in the CLI (v5.91.2), not a failed command.
+
+**Do this instead — capture first, trim after:**
+
+```bash
+railway deployment list --service staging > /tmp/railway.out 2>&1
+head -4 /tmp/railway.out
+```
+
+If you must pipe, check the producer's status with `PIPESTATUS`:
+
+```bash
+railway logs --service staging | head -20
+echo "${PIPESTATUS[0]}"   # non-zero => railway aborted, output incomplete
+```
+
+Core dumps land in `/var/lib/systemd/coredump/core.railway.*.zst` and are
+harmless. They need root to remove:
+
+```bash
+sudo rm -f /var/lib/systemd/coredump/core.railway.*.zst
+# or (removes all older than a day):
+sudo coredumpctl vacuum --no-pager
 ```
 
 ---
@@ -265,6 +315,23 @@ reconnect loops, redeploy/restart the service.
 ---
 
 ## 🚀 Recent Changes
+
+### 2026-12-22: v1.0.1 hardening (tickets 005–013)
+- **Reconnect backoff** (`src/reconnect_backoff.py`): 5s → 60s with ±20%
+  jitter; resets after a session stays up for 5 minutes.
+- **Bounded startup refresh** (`src/startup_refresh.py`): one admin alert,
+  retries at 30s/60s/120s, no retry on `invalid_grant`, then exit non-zero
+  instead of sleeping an hour.
+- **`/healthz`** (`src/health.py`): JSON status on `$PORT`; 200 connected,
+  503 degraded. Point Railway's healthcheck at it.
+- **Read-only token reload** (`src/token_reload.py`): staging re-reads the
+  access token from storage on a 60s TTL and once after a 401. Never
+  refreshes or writes.
+- **Read-only DB role**: `scripts/create_readonly_db_role.py` creates
+  `staging_ro`; `_init_database()` skips DDL in read-only mode.
+- **Token logging**: only last-4 tails; the OAuth helper no longer prints or
+  dumps secrets.
+- **Unit tests**: `./venv/bin/python -m unittest discover -s tests/unit`.
 
 ### 2026-12-21: Socket Mode watchdog & safe token seeding
 - **Socket Mode watchdog** (`src/socket_watchdog.py`): exits the process

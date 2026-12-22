@@ -93,7 +93,13 @@ class TokenManager:
             self._init_database()
     
     def _init_database(self):
-        """Create tokens table if it doesn't exist"""
+        """Create tokens table if it doesn't exist (skipped when read-only)."""
+        if self.readonly:
+            # A read-only credential has no CREATE on the schema, and the DDL
+            # would be pointless anyway: production owns the table.
+            logger.info("ℹ️  Read-only token storage - skipping table creation (DDL)")
+            return
+
         try:
             with get_db_connection() as conn:
                 with conn.cursor() as cur:

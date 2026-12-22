@@ -1,6 +1,6 @@
 # 011 — Release v1.0.1 and verify in production
 
-**Status:** Open
+**Status:** In progress
 **Priority:** P0
 **Branch:** `stability_fixes` → `main`
 **Files:** `docs/CHANGELOG.md`, `requirements.txt`, version references

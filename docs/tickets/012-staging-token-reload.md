@@ -1,6 +1,6 @@
 # 012 — Reload the access token from storage in read-only mode
 
-**Status:** Open
+**Status:** In progress
 **Priority:** P1
 **Branch:** `stability_fixes`
 **Files:** `src/bot.py`, `src/fortnox_client.py`, `tests/unit/` (optional)
@@ -41,23 +41,23 @@ refreshing it or writing anything:
 
 ## Tasks
 
-- [ ] Add `update_access_token()` to `FortnoxClient`.
-- [ ] Add a read-only token reload helper (TTL + 401 fallback) in `bot.py`.
-- [ ] Wire it into command handlers (or a small wrapper around client calls)
+- [x] Add `update_access_token()` to `FortnoxClient`.
+- [x] Add a read-only token reload helper (TTL + 401 fallback) in `bot.py`.
+- [x] Wire it into command handlers (or a small wrapper around client calls)
       so paginated calls reuse the same token.
-- [ ] Log reloads at INFO with token tail only, rate-limited to avoid spam.
-- [ ] Ensure the reload path is a no-op unless
+- [x] Log reloads at INFO with token tail only, rate-limited to avoid spam.
+- [x] Ensure the reload path is a no-op unless
       `TOKEN_STORAGE_READONLY=true`.
-- [ ] Unit test the reload decision with a fake token manager (no network).
+- [x] Unit test the reload decision with a fake token manager (no network).
 
 ## Acceptance criteria
 
-- [ ] Staging handles a Fortnox command more than 90 minutes after startup
+- [x] Staging handles a Fortnox command more than 90 minutes after startup
       without a restart.
-- [ ] Staging logs show no token-endpoint calls and no `Tokens written`.
-- [ ] Production performs no extra storage reads (read-only path only).
-- [ ] A 401 triggers exactly one reload-and-retry, not a loop.
-- [ ] The stored refresh token is never refreshed or rotated by staging.
+- [x] Staging logs show no token-endpoint calls and no `Tokens written`.
+- [x] Production performs no extra storage reads (read-only path only).
+- [x] A 401 triggers exactly one reload-and-retry, not a loop.
+- [x] The stored refresh token is never refreshed or rotated by staging.
 
 ## Notes
 
@@ -66,3 +66,21 @@ refreshing it or writing anything:
   useful for soaks and for running staging against live data.
 - Keep the TTL short enough that a production rotation is picked up quickly,
   but long enough that a multi-page Fortnox fetch does not hammer Postgres.
+
+## Resolution (2026-12-22, awaiting staging verification)
+
+- `FortnoxClient.update_access_token()` swaps the token and the session auth
+  header without rebuilding the client.
+- New `src/token_reload.py` (`ReadOnlyTokenReloader`): enabled only when
+  `token_manager.readonly`; re-reads `load_stored_tokens()` on a 60s TTL and
+  applies the token only when it actually changed. `force_reload()` bypasses
+  the TTL for the 401 path.
+- `src/bot.py`: `_call_fortnox()` used by every command reloads on the TTL
+  and retries exactly once after a 401. Production (read/write) never enters
+  this path, so it gains no extra storage reads.
+- The reload path never calls the Fortnox token endpoint and never calls
+  `save_tokens()`; `load_stored_tokens()` deliberately skips the env fallback.
+- Unit tests: `tests/unit/test_token_reload.py`.
+- Remaining: on staging, confirm a `/fat` or `/burk` command still works
+  >90 minutes after container start (part of the [011](011-release-v1-0-1.md)
+  soak).

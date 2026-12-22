@@ -20,6 +20,10 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from src.fortnox_client import FortnoxClient, FortnoxRateLimitError
 from src.token_manager import TokenManager
 from src.socket_watchdog import run_watchdog
+from src.reconnect_backoff import ReconnectBackoff
+from src.startup_refresh import attempt_startup_refresh
+from src.health import HealthState, start_health_server
+from src.token_reload import ReadOnlyTokenReloader
 
 # Configure logging with split streams for Railway
 # INFO/DEBUG → stdout (blue), ERROR/WARNING/CRITICAL → stderr (red)
@@ -62,6 +66,11 @@ fortnox_client = None
 current_access_token = None
 token_manager = TokenManager()  # Manages persistent token storage
 _refresh_lock = threading.Lock()  # Prevents concurrent token refresh attempts
+
+# Health endpoint state + read-only token reloader (staging), wired at startup.
+health_state = HealthState()
+token_reloader = None
+_current_handler = None
 
 
 # Sentinel value to distinguish a dead/invalid token from a transient network error
@@ -183,8 +192,9 @@ def _do_refresh_fortnox_token():
                 # Don't fail startup - we can still function without price list
             
             logger.info("✅ Access token refreshed successfully")
-            logger.info(f"   New token: {new_access_token[:10]}...")
+            logger.info(f"   Token tail: ...{new_access_token[-4:]}")
             logger.info(f"   Expires in: {data.get('expires_in', 3600)} seconds")
+            health_state.mark_token_refresh()
             
             return True
         else:
@@ -242,8 +252,9 @@ def _do_refresh_fortnox_token():
                                 logger.warning("Bot will use SalesPrice as fallback for kegs")
                             
                             logger.info("✅ Access token refreshed successfully (via fallback)")
-                            logger.info(f"   New token: {new_access_token[:10]}...")
+                            logger.info(f"   Token tail: ...{new_access_token[-4:]}")
                             logger.info(f"   Expires in: {data.get('expires_in', 3600)} seconds")
+                            health_state.mark_token_refresh()
                             
                             return True
                         else:
@@ -500,7 +511,7 @@ def handle_fat_command(ack, command, respond):
         
         # Fetch kegs from Fortnox
         respond("🔄 Fetching beer kegs from Fortnox...")
-        kegs = fortnox_client.get_beer_kegs_in_stock()
+        kegs = _call_fortnox("get_beer_kegs_in_stock")
         
         # Format and send response (2 columns)
         message = format_kegs_message(kegs, show_all=False)
@@ -531,7 +542,7 @@ def handle_fat_detaljerat_command(ack, command, respond):
         
         # Fetch kegs from Fortnox
         respond("🔄 Fetching beer kegs from Fortnox...")
-        kegs = fortnox_client.get_beer_kegs_in_stock()
+        kegs = _call_fortnox("get_beer_kegs_in_stock")
         
         # Format and send response (4 columns)
         message = format_kegs_message(kegs, show_all=True)
@@ -562,7 +573,7 @@ def handle_burk_command(ack, command, respond):
         
         # Fetch cans from Fortnox
         respond("🔄 Fetching beer cans from Fortnox...")
-        cans = fortnox_client.get_beer_cans_in_stock()
+        cans = _call_fortnox("get_beer_cans_in_stock")
         
         # Format and send response (2 columns)
         message = format_cans_message(cans, show_all=False)
@@ -593,7 +604,7 @@ def handle_burk_detaljerat_command(ack, command, respond):
         
         # Fetch cans from Fortnox
         respond("🔄 Fetching beer cans from Fortnox...")
-        cans = fortnox_client.get_beer_cans_in_stock()
+        cans = _call_fortnox("get_beer_cans_in_stock")
         
         # Format and send response (4 columns)
         message = format_cans_message(cans, show_all=True)
@@ -692,6 +703,38 @@ def _post_admin_alert(text: str) -> None:
         logger.error(f"❌ Failed to send admin alert: {e}")
 
 
+def _fortnox_client_ready():
+    """Return the Fortnox client, refreshing the read-only token if due."""
+    if fortnox_client is None:
+        raise RuntimeError("Fortnox client is not initialized yet")
+    if token_reloader is not None:
+        token_reloader.ensure_fresh()
+    return fortnox_client
+
+
+def _call_fortnox(method_name, *args, **kwargs):
+    """
+    Call a FortnoxClient method, reloading the token once on a 401.
+
+    The reload path only exists in read-only mode (staging). Production keeps
+    its scheduled refresh loop and never re-reads storage per request.
+    """
+    client = _fortnox_client_ready()
+    try:
+        return getattr(client, method_name)(*args, **kwargs)
+    except requests.exceptions.HTTPError as e:
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        if status != 401 or token_reloader is None or not token_reloader.enabled:
+            raise
+        logger.warning(
+            "⚠️  Fortnox returned 401 - reloading access token from storage "
+            "and retrying once"
+        )
+        if not token_reloader.force_reload():
+            raise
+        return getattr(client, method_name)(*args, **kwargs)
+
+
 def _run_socket_watchdog(handler, stop_event):
     """
     Exit the process when the Socket Mode session stays down too long.
@@ -719,34 +762,48 @@ def _run_socket_watchdog(handler, stop_event):
     run_watchdog(get_connected, on_stuck, stop_event)
 
 
+def _socket_health_monitor():
+    """Feed Socket Mode connectivity into the health endpoint."""
+    while True:
+        handler = _current_handler
+        connected = False
+        if handler is not None:
+            try:
+                connected = handler.client.is_connected()
+            except Exception:
+                connected = False
+        health_state.set_socket_connected(connected)
+        time.sleep(5)
+
+
 def start_bot_with_reconnection():
     """
     Start the bot with automatic reconnection handling.
-    Exits after max reconnects to trigger Railway container restart.
+
+    Repeated short-lived sessions back off exponentially (5s → 60s, ±20%
+    jitter); a session that stays up for at least 5 minutes resets the
+    backoff. The watchdog still owns the terminal case: 180s without a
+    healthy session exits the process for a clean container restart.
     """
-    reconnect_count = 0
-    max_reconnects = 100  # Exit after this many reconnects to force fresh container restart
+    global _current_handler
+
+    backoff = ReconnectBackoff()
 
     while True:
         start_time = time.time()
 
         try:
-            reconnect_count += 1
-
-            # Check if we've exceeded max reconnects
-            if reconnect_count > max_reconnects:
-                logger.error(f"🔴 Reached max reconnect limit ({max_reconnects}). Exiting to trigger Railway restart...")
-                logger.error("   This ensures a fresh container state after prolonged instability.")
-                exit(1)
-
             # Create a new handler for each connection attempt
             handler = SocketModeHandler(
                 app,
                 os.environ.get("SLACK_APP_TOKEN"),
                 trace_enabled=False
             )
+            _current_handler = handler
 
-            logger.info(f"🔌 Starting Socket Mode handler (attempt #{reconnect_count})...")
+            logger.info(
+                f"🔌 Starting Socket Mode handler (attempt #{backoff.attempt + 1})..."
+            )
 
             # Watchdog: handler.start() blocks forever while the SDK retries,
             # so nothing else can detect a wedged socket.
@@ -764,28 +821,44 @@ def start_bot_with_reconnection():
                 handler.start()
             finally:
                 watchdog_stop.set()
+                health_state.set_socket_connected(False)
 
             # If we get here, connection was closed
             elapsed = time.time() - start_time
 
-            if elapsed < 30:
-                # Failed quickly - wait before retry
-                logger.warning(f"⚠️  Connection closed after {int(elapsed)}s - waiting 5s before reconnect")
-                time.sleep(5)
-            else:
-                # Ran successfully for a while
-                logger.info(f"✅ Connection ran for {int(elapsed)}s - reconnecting immediately")
-                reconnect_count = 0  # Reset counter on successful run
+            if backoff.record_session(elapsed):
+                logger.info(
+                    f"✅ Connection ran for {int(elapsed)}s - backoff reset, "
+                    "reconnecting immediately"
+                )
                 time.sleep(1)
+            else:
+                delay = backoff.next_delay()
+                logger.warning(
+                    f"⚠️  Connection closed after {int(elapsed)}s "
+                    f"(retry {backoff.attempt}) - reconnecting in {delay:.1f}s"
+                )
+                time.sleep(delay)
 
         except KeyboardInterrupt:
             logger.info("🛑 Bot stopped by user")
             raise
 
         except Exception as e:
-            logger.error(f"❌ Connection error: {e}")
-            logger.info("⏳ Waiting 5s before reconnecting...")
-            time.sleep(5)
+            elapsed = time.time() - start_time
+            if backoff.record_session(elapsed):
+                logger.info(
+                    f"✅ Connection ran for {int(elapsed)}s before error - "
+                    "reconnecting immediately"
+                )
+                time.sleep(1)
+            else:
+                delay = backoff.next_delay()
+                logger.error(f"❌ Connection error after {int(elapsed)}s: {e}")
+                logger.info(
+                    f"⏳ Reconnecting in {delay:.1f}s (retry {backoff.attempt})..."
+                )
+                time.sleep(delay)
 
 
 # Start the app
@@ -830,6 +903,16 @@ if __name__ == "__main__":
                 client_secret = os.environ.get("FORTNOX_CLIENT_SECRET")
                 fortnox_client = FortnoxClient(current_access_token, client_secret)
                 logger.info("✅ Fortnox client initialized with existing tokens")
+
+                # Reload the access token from storage when it goes stale
+                # (production rotates it; staging must never refresh or write).
+                token_reloader = ReadOnlyTokenReloader(
+                    token_manager,
+                    fortnox_client.update_access_token,
+                    current_token=current_access_token,
+                )
+                token_reloader.ensure_fresh(force=True)
+                logger.info("♻️  Read-only token reload enabled (TTL 60s, one retry on 401)")
             else:
                 logger.error("❌ No tokens found in storage and running in read-only mode")
                 logger.error("   Production must initialize tokens first")
@@ -837,7 +920,19 @@ if __name__ == "__main__":
         else:
             # Refresh Fortnox token at startup (production only)
             logger.info("Initializing Fortnox connection...")
-            startup_refresh_ok = refresh_fortnox_token() is True
+            startup_refresh_ok = attempt_startup_refresh(
+                refresh_fortnox_token,
+                token_dead=_TOKEN_DEAD,
+                alert=lambda: _post_admin_alert(
+                    "⚠️ *Fortnox token refresh failed at startup.*\n"
+                    "The bot is retrying with backoff. If all attempts fail "
+                    "it will exit and Railway will restart the container. "
+                    "If this repeats, the stored grant needs re-authorization "
+                    "(see `docs/RAILWAY_DEPLOYMENT.md` -> Restoring tokens)."
+                ),
+                sleep=time.sleep,
+                log=logger,
+            )
             if not startup_refresh_ok:
                 logger.error("=" * 70)
                 logger.error("❌ CRITICAL: Failed to refresh Fortnox token at startup")
@@ -848,15 +943,12 @@ if __name__ == "__main__":
                 logger.error("  3. Token was revoked in Fortnox Developer Portal")
                 logger.error("")
                 logger.error("To fix:")
-                logger.error("  1. Run: ./venv/bin/python get_fortnox_token.py")
+                logger.error("  1. Run: ./venv/bin/python scripts/get_fortnox_token.py")
                 logger.error("  2. Get fresh tokens")
                 logger.error("  3. Update Railway environment variables (without quotes)")
+                logger.error("  4. Run: python scripts/bootstrap_tokens.py --replace")
                 logger.error("=" * 70)
-                logger.error("Bot will sleep for 1 hour to avoid hammering Fortnox API...")
-                logger.error("(This prevents Railway from restarting the bot repeatedly)")
-                logger.error("=" * 70)
-                # Sleep for 1 hour instead of exiting to prevent rapid restart loop
-                time.sleep(3600)
+                logger.error("Exiting so the platform can restart the container.")
                 exit(1)
             
             # Start background token refresh scheduler (production only)
@@ -864,6 +956,15 @@ if __name__ == "__main__":
             refresh_thread = threading.Thread(target=token_refresh_scheduler, daemon=True)
             refresh_thread.start()
         
+        # Health endpoint + socket status monitor (second safety net behind
+        # the in-process watchdog; Railway can probe /healthz).
+        start_health_server(health_state)
+        threading.Thread(
+            target=_socket_health_monitor,
+            name="socket-health-monitor",
+            daemon=True,
+        ).start()
+
         # Start the bot using Socket Mode with reconnection handling
         logger.info("✅ Fortnox Slack Bot is running!")
         start_bot_with_reconnection()

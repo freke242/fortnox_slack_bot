@@ -149,25 +149,13 @@ def exchange_code_for_tokens(code: str, client_id: str, client_secret: str) -> d
     print("\n🔄 Exchanging authorization code for tokens...")
     print(f"   Using redirect_uri: {REDIRECT_URI}")
     print(f"   Client ID: {client_id[:10]}...")
-    print(f"   Client Secret: {client_secret[:5]}...{client_secret[-3:]}")
-    print(f"   Code: {code[:20]}...")
+    print("   Client Secret: [redacted]")
+    print("   Code: [redacted]")
     
     # Create Basic Auth credentials (Base64 of client_id:client_secret)
     credentials = f"{client_id}:{client_secret}"
     encoded_credentials = base64.b64encode(credentials.encode()).decode()
     print(f"   Using Basic Auth")
-    
-    # Save curl command for manual testing
-    curl_cmd = f'''curl -X POST https://apps.fortnox.se/oauth-v1/token \\
-  -H "Content-Type: application/x-www-form-urlencoded" \\
-  -H "Authorization: Basic {encoded_credentials}" \\
-  -d "grant_type=authorization_code" \\
-  -d "code={code}" \\
-  -d "redirect_uri={REDIRECT_URI}"'''
-    
-    with open('debug_curl_command.sh', 'w') as f:
-        f.write(curl_cmd)
-    print("   💾 Curl command saved to debug_curl_command.sh")
     
     try:
         response = requests.post(
@@ -335,12 +323,12 @@ def main():
     
     if not access_token or not refresh_token:
         print("❌ Incomplete token response")
-        print(f"   Response: {tokens}")
+        print(f"   Response keys: {sorted(tokens.keys())}")
         sys.exit(1)
     
     print("✅ Tokens received successfully")
-    print(f"   Access token: {access_token[:10]}...")
-    print(f"   Refresh token: {refresh_token[:10]}...")
+    print(f"   Access token tail: ...{access_token[-4:]}")
+    print(f"   Refresh token tail: ...{refresh_token[-4:]}")
     print(f"   Expires in: {expires_in} seconds")
     
     # Save tokens to .env
@@ -360,9 +348,9 @@ def main():
         print()
     else:
         print("\n⚠️  Tokens received but failed to save to .env")
-        print("   Please manually add these to your .env file:")
-        print(f"   FORTNOX_ACCESS_TOKEN={access_token}")
-        print(f"   FORTNOX_REFRESH_TOKEN={refresh_token}")
+        print("   Re-run the authorization flow, or write the pair to storage")
+        print("   with scripts/bootstrap_tokens.py --replace.")
+        print("   (Token values are intentionally not printed.)")
 
 
 if __name__ == '__main__':
