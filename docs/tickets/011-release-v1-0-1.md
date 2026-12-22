@@ -97,3 +97,53 @@ Remaining options for the socket-fault half of this drill:
 2. Run the image locally with `--cap-add NET_ADMIN` and drop Slack traffic
    there. Tests detection on a real socket but not the Railway restart.
 3. Accept unit-test coverage plus the passive 24–48h soak.
+
+### Drill executed: option 2 (2026-12-22, local Docker, three runs)
+
+Harness: `scripts/drill_watchdog.sh` — builds the production image, runs it
+with `--cap-add=NET_ADMIN`, installs `iptables` **inside the throwaway
+container only**, accepts `slack.com` (`api.slack.com`) so the admin alert can
+still be sent, drops the rest of `:443`, and asserts exit code 42. It refuses
+an env file that contains `DATABASE_URL` or lacks
+`TOKEN_STORAGE_READONLY=true`. Real staging Slack tokens, dummy `FORTNOX_*`
+values, no database, no Fortnox call.
+
+| Run | Findings |
+|---|---|
+| 1 | Session cut 08:48:38, down at 08:48:52, `CRITICAL` + exit **42** at 08:51:52. Alert not attempted: `SLACK_ADMIN_CHANNEL_ID not set` |
+| 2 | Exit **42** again at 08:56:16, alert attempt failed with `channel_not_found` — the id was the *self-DM* (`D…` from clicking your own avatar). See [014](014-egress-hardening-and-alert-targets.md) |
+| 3 | Full path green with a member id (`U09NMKF60CD`) — see below |
+
+Run 3, the one that closes this ticket:
+
+```
+09:26:14  Bolt app is running
+09:27:28  ⚠️  Socket Mode session is down - watchdog timer started
+09:28:28  ⚠️  Socket Mode still down after 60s (restart at 180s)
+09:29:28  ⚠️  Socket Mode still down after 120s (restart at 180s)
+09:30:28  🚨 Socket Mode has been down for 180s (threshold 180s)…
+09:30:28  📨 Admin alert sent
+exit code: 42
+```
+
+Notably, at 09:28:55 the SDK logged *"A new session has been established"*
+and *"Connected to a new endpoint..."* while its own health flag stayed down —
+the exact bolt-python #1669 signature (the receive thread wedged, the process
+alive but deaf). The watchdog caught it instead of trusting the SDK's log.
+
+The platform half was confirmed separately: staging and production are both
+`ON_FAILURE` (max retries 3 / 10), and `os._exit(42)` terminates the real
+process, so Railway restarts the container.
+
+So: detection on a real socket ✅, alert delivery ✅, exit code ✅, restart
+policy ✅. Remaining work in this ticket is the soak and the release itself.
+
+### Soak log
+
+| When (UTC) | Event |
+|---|---|
+| 2026-12-22 07:05 | `14cc403` deployed to staging (`485a3823`), soak starts |
+| 2026-12-22 07:39 | read-only DB role applied (`d166d23d`), soak restarts |
+| 2026-12-22 09:28 | `SLACK_ADMIN_CHANNEL_ID` set (`5d50f5d2`), soak restarts |
+| 2026-12-23 09:28 | earliest 24h all-clear → fast-forward `main` |
+

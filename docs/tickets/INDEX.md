@@ -40,18 +40,18 @@ the `token_system` branch (`e360473`).
 | [011](011-release-v1-0-1.md) | Release v1.0.1 and verify in production | P0 | In progress |
 | [012](012-staging-token-reload.md) | Reload access token from storage in read-only mode | P1 | In progress |
 | [013](013-staging-readonly-db-role.md) | Read-only database role for staging | P2 | Done |
-| [014](014-egress-hardening-and-alert-targets.md) | Egress hardening evaluation + alert-target hardening | P2 | In progress |
+| [014](014-egress-hardening-and-alert-targets.md) | Egress hardening evaluation + alert-target hardening | P2 | Done |
 
 ## Progress
 
-- Done: 10 / 14
-- In progress: 4 (004 live replace, 011 soak/release + drill, 012 staging
-  verification, 014 staging alert var)
+- Done: 11 / 14
+- In progress: 3 (004 live replace, 011 soak/release + drill, 012 staging
+  verification)
 - Open: 0
 - Blocked: 0
 - P0 remaining: 2 (004 awaiting a fresh grant, 011 soak + release)
-- P1 remaining: 1 (012 staging verification)
-- P2 remaining: 1 (014 staging alert variable)
+- P1 remaining: 1 (012 optional `/fat` confirmation)
+- P2 remaining: 0
 
 ## How to update a ticket
 

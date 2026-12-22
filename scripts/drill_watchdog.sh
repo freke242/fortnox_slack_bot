@@ -97,14 +97,53 @@ echo "== healthz before the fault =="
 curl -s "http://127.0.0.1:${HEALTH_PORT}/healthz" || true
 echo
 
-echo "== allow api.slack.com, drop the rest of :443 =="
+echo "== allow slack.com/api.slack.com, drop the rest of :443 =="
 API_IPS=$(docker exec "$NAME" python -c \
     "import socket;print(' '.join(sorted(socket.gethostbyname_ex('slack.com')[2])))")
-echo "api ips: $API_IPS"
+API_IPS6=$(docker exec "$NAME" python -c \
+    "import socket
+try:
+    print(' '.join(sorted({i[4][0] for i in socket.getaddrinfo('slack.com', 443, socket.AF_INET6)})))
+except OSError:
+    print('')" 2>/dev/null || true)
+echo "api ips (v4): $API_IPS"
+[ -n "$API_IPS6" ] && echo "api ips (v6): $API_IPS6"
+
+# The alert goes to https://slack.com/api/chat.postMessage, so slack.com must
+# stay reachable. Socket Mode lives on the wss-* hosts; if they share an IP
+# with slack.com the cut can only be partial, because iptables matches IPs,
+# not hostnames. Warn instead of silently producing a flaky drill.
+WSS_IPS=$(docker exec "$NAME" python -c \
+    "import socket
+out=set()
+for h in ('wss-primary.slack.com','wss-backup.slack.com'):
+    try:
+        out.update(socket.gethostbyname_ex(h)[2])
+    except OSError:
+        pass
+print(' '.join(sorted(out)))" 2>/dev/null || true)
+echo "wss ips (v4): ${WSS_IPS:-<none>}"
+for ip in $WSS_IPS; do
+    case " $API_IPS " in
+        *" $ip "*) echo "⚠️  $ip serves both slack.com and a wss host - the cut will be partial" ;;
+    esac
+done
 for ip in $API_IPS; do
     docker exec "$NAME" iptables -A OUTPUT -p tcp -d "$ip" --dport 443 -j ACCEPT
 done
 docker exec "$NAME" iptables -A OUTPUT -p tcp --dport 443 -j DROP
+
+# Block IPv6 as well, otherwise a happy-eyeballs reconnect can slip past the
+# IPv4 rules and the drill result becomes timing dependent.
+if docker exec "$NAME" sh -c 'command -v ip6tables' >/dev/null 2>&1; then
+    for ip in $API_IPS6; do
+        docker exec "$NAME" ip6tables -A OUTPUT -p tcp -d "$ip" --dport 443 -j ACCEPT
+    done
+    docker exec "$NAME" ip6tables -A OUTPUT -p tcp --dport 443 -j DROP
+    docker exec "$NAME" ip6tables -S OUTPUT
+else
+    echo "ip6tables unavailable - IPv6 Slack traffic would not be blocked"
+fi
 
 echo "== wait for watchdog exit (max 7 min) =="
 for _ in $(seq 1 210); do

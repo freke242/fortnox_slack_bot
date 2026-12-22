@@ -1,6 +1,6 @@
 # 014 — Egress hardening evaluation and alert-target hardening
 
-**Status:** In progress
+**Status:** Done
 **Priority:** P2
 **Branch:** `stability_fixes`
 **Files:** `scripts/drill_watchdog.sh`, `src/bot.py` (`_post_admin_alert`),
@@ -62,8 +62,9 @@ Rules now documented and enforced:
 - [x] `docs/RAILWAY_DEPLOYMENT.md` → "Admin alerts" section with the current
       values, the visibility table and the self-DM trap.
 - [x] `scripts/drill_watchdog.sh` header documents the same rule.
-- [ ] Set `SLACK_ADMIN_CHANNEL_ID=U09NMKF60CD` on `staging` (redeploys
-      staging; do it after the v1.0.1 fast-forward or accept a soak reset).
+- [x] Set `SLACK_ADMIN_CHANNEL_ID=U09NMKF60CD` on `staging`
+      (deployment `5d50f5d2-2c09-4326-b69b-c5a87f2a3d9c`, SUCCESS 2026-12-22
+      10:28 CET; `/healthz` → `ok`, socket connected).
 
 ## Verification
 
