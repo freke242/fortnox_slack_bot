@@ -302,3 +302,26 @@ which is a second safety net behind the in-process watchdog (ticket 001).
 The endpoint binds `0.0.0.0` and fails open: if the port is unavailable the
 bot logs a warning and keeps running.
 
+### `/bot status` (Slack-side health)
+
+`/healthz` is HTTP only and staging has no public domain, so the same state is
+also available from Slack:
+
+```
+/bot status
+🟢 fortnox_bot — ansluten
+• miljö `staging` · gren `staging` · commit `f542479`
+• Socket Mode: ansluten sedan 2026-12-22 09:28:21Z
+• Uptime: 18m 13s
+• Tokenlagring: read-only · Postgres — senast läst 2026-12-22 09:31:53Z
+• Tokenförnyelse: avstängd (produktionen äger rotationen)
+• Adminlarm: `U09NMKF60CD`
+• Kontrollerad: 2026-12-22 09:34:52Z
+```
+
+- `status` / `hälsa` / `health` are accepted; plain `/bot` still prints help.
+- It reports the same `HealthState` snapshot as `/healthz` plus the storage
+  mode, the admin alert target and the commit, and never exposes tokens.
+- Formatting lives in `src/status_report.py` so it is unit tested without
+  Slack or network access.
+

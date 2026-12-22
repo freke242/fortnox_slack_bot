@@ -24,6 +24,7 @@ from src.reconnect_backoff import ReconnectBackoff
 from src.startup_refresh import attempt_startup_refresh
 from src.health import HealthState, start_health_server
 from src.token_reload import ReadOnlyTokenReloader
+from src.status_report import format_status
 
 # Configure logging with split streams for Railway
 # INFO/DEBUG → stdout (blue), ERROR/WARNING/CRITICAL → stderr (red)
@@ -618,6 +619,30 @@ def handle_burk_detaljerat_command(ack, command, respond):
         respond(f"❌ Error fetching beer cans: {str(e)}\nPlease check your Fortnox API credentials.")
 
 
+def _status_text() -> str:
+    """Build the `/bot status` reply from the live health snapshot."""
+    storage_backend = None
+    try:
+        info = token_manager.get_storage_info()
+        storage_backend = (
+            "Postgres" if info.get("storage_type") == "database" else "fil"
+        )
+    except Exception as e:  # never let a status reply fail
+        logger.warning(f"Could not read storage info for /bot status: {e}")
+
+    return format_status(
+        health_state.snapshot(),
+        environment=os.environ.get("RAILWAY_SERVICE_NAME")
+        or os.environ.get("ENVIRONMENT"),
+        branch=os.environ.get("RAILWAY_GIT_BRANCH"),
+        commit=os.environ.get("RAILWAY_GIT_COMMIT_SHA"),
+        storage_mode="read-only" if token_manager.readonly else "read/write",
+        storage_backend=storage_backend,
+        admin_target=os.environ.get("SLACK_ADMIN_CHANNEL_ID"),
+        refresh_interval_minutes=None if token_manager.readonly else 50,
+    )
+
+
 @app.command("/bot")
 def handle_bot_command(ack, command, respond):
     """
@@ -626,7 +651,16 @@ def handle_bot_command(ack, command, respond):
     """
     # Acknowledge the command request
     ack()
-    
+
+    text = (command.get("text") or "").strip().lower()
+
+    if text in ("status", "hälsa", "halsa", "health"):
+        logger.info(
+            f"Bot status command received from user {command['user_name']}"
+        )
+        respond(_status_text())
+        return
+
     logger.info(f"Bot help command received from user {command['user_name']}")
     
     help_message = """
@@ -642,6 +676,7 @@ def handle_bot_command(ack, command, respond):
 
 *Hjälp:*
 • `/bot` - Visa detta hjälpmeddelande
+• `/bot status` - Visa botens hälsostatus (socket, token, uptime)
 """
     
     respond(help_message)

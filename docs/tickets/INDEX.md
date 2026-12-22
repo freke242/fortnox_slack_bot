@@ -41,10 +41,11 @@ the `token_system` branch (`e360473`).
 | [012](012-staging-token-reload.md) | Reload access token from storage in read-only mode | P1 | Done |
 | [013](013-staging-readonly-db-role.md) | Read-only database role for staging | P2 | Done |
 | [014](014-egress-hardening-and-alert-targets.md) | Egress hardening evaluation + alert-target hardening | P2 | Done |
+| [015](015-bot-status-command.md) | `/bot status` health command | P2 | Done |
 
 ## Progress
 
-- Done: 12 / 14
+- Done: 13 / 15
 - In progress: 2 (004 live replace, 011 soak/release)
 - Open: 0
 - Blocked: 0
