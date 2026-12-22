@@ -46,16 +46,17 @@ the `token_system` branch (`e360473`).
 | [017](017-refresh-latency-instrumentation.md) | Measure Fortnox token-refresh latency | P1 | Done |
 | [018](018-fortnox-request-timeouts.md) | Explicit timeouts on Fortnox API requests | P1 | Done |
 | [019](019-crash-safe-rotation-marker.md) | Crash-safe rotation marker (v2-lite) | P2 | Done |
+| [020](020-railway-usage-in-status.md) | Railway usage in `/bot status` | P2 | Blocked |
 
 ## Progress
 
-- Done: 17 / 19
+- Done: 17 / 20
 - In progress: 2 (004 live replace, 011 soak/release)
 - Open: 0
-- Blocked: 0
+- Blocked: 1 (020: project tokens cannot query workspace usage)
 - P0 remaining: 2 (004 awaiting a fresh grant, 011 soak + release)
 - P1 remaining: 0
-- P2 remaining: 0
+- P2 remaining: 1 (020 blocked on the credential model)
 
 ## How to update a ticket
 
