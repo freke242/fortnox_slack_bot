@@ -38,14 +38,15 @@ the `token_system` branch (`e360473`).
 | [009](009-healthz-endpoint.md) | Add `/healthz` endpoint | P2 | Open |
 | [010](010-unit-tests-watchdog.md) | Unit tests for watchdog and backoff logic | P2 | Open |
 | [011](011-release-v1-0-1.md) | Release v1.0.1 and verify in production | P0 | Open |
+| [012](012-staging-token-reload.md) | Reload access token from storage in read-only mode | P1 | Open |
 
 ## Progress
 
-- Done: 4 / 11
+- Done: 4 / 12
 - In progress: 1 (004)
-- Open: 6
+- Open: 7
 - P0 remaining: 2 (004 in progress, 011 open)
-- P1 remaining: 3
+- P1 remaining: 4
 - P2 remaining: 2
 
 ## How to update a ticket
