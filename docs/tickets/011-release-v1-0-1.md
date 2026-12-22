@@ -71,3 +71,29 @@ Or redeploy the previous known-good deployment
   - Confirm `/healthz` from inside the container, then optionally set the
     Railway healthcheck path.
   - Fast-forward `main` and watch the production startup logs.
+
+### Watchdog drill attempt (2026-12-22)
+
+Could not inject a network fault from inside the Railway container:
+
+- `iptables` installs, but `iptables -A OUTPUT ...` fails with
+  `Permission denied (you must be root)` — the container lacks
+  `CAP_NET_ADMIN` (`CapEff=0x800405fb`, no NET_ADMIN / NET_RAW / PTRACE).
+- A hosts override plus a 150s `SIGSTOP` also failed: the bot kept its
+  session (`is_connected()` stayed true, `last_session_established`
+  unchanged). Signals do stop a scratch process (`T`) but are ignored for
+  the bot PID in Railway's exec context.
+- What *was* verified: the exit path in a real process — `run_watchdog()`
+  with a dead probe fires the callback once and terminates with **exit code
+  42** via `os._exit`.
+- Platform restart policy confirmed: staging and production are both
+  `ON_FAILURE` (max retries 3 and 10).
+
+Remaining options for the socket-fault half of this drill:
+
+1. Temporary opt-in drill flag (e.g. `SOCKET_WATCHDOG_DRILL=1` makes the
+   watchdog probe report down after 30s), deploy to staging, observe exit 42
+   + Railway restart, then remove the flag. Tests the full path end to end.
+2. Run the image locally with `--cap-add NET_ADMIN` and drop Slack traffic
+   there. Tests detection on a real socket but not the Railway restart.
+3. Accept unit-test coverage plus the passive 24–48h soak.

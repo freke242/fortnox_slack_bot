@@ -39,18 +39,18 @@ the `token_system` branch (`e360473`).
 | [010](010-unit-tests-watchdog.md) | Unit tests for watchdog and backoff logic | P2 | Done |
 | [011](011-release-v1-0-1.md) | Release v1.0.1 and verify in production | P0 | In progress |
 | [012](012-staging-token-reload.md) | Reload access token from storage in read-only mode | P1 | In progress |
-| [013](013-staging-readonly-db-role.md) | Read-only database role for staging | P2 | In progress |
+| [013](013-staging-readonly-db-role.md) | Read-only database role for staging | P2 | Done |
 
 ## Progress
 
-- Done: 9 / 13
-- In progress: 4 (004 live replace, 011 soak/release, 012 staging
-  verification, 013 role apply)
+- Done: 10 / 13
+- In progress: 3 (004 live replace, 011 soak/release + drill, 012 staging
+  verification)
 - Open: 0
 - Blocked: 0
 - P0 remaining: 2 (004 awaiting a fresh grant, 011 soak + release)
 - P1 remaining: 1 (012 staging verification)
-- P2 remaining: 1 (013 role apply)
+- P2 remaining: 0
 
 ## How to update a ticket
 

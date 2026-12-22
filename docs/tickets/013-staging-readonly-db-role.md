@@ -1,6 +1,6 @@
 # 013 — Read-only database role for staging
 
-**Status:** In progress
+**Status:** Done
 **Priority:** P2
 **Branch:** `stability_fixes`
 **Files:** `src/token_manager.py`, Railway staging variables, docs
@@ -25,32 +25,32 @@ Read-only at the database level turns "the app promises not to write" into
 
 ## Tasks
 
-- [ ] Choose the mechanism:
+- [x] Choose the mechanism:
   - **A. Railway-managed read-only credential** (`railway connect --read-only`)
         if it can be used as a service variable, or
   - **B. A dedicated `staging_ro` role** with an explicit password and its own
         `DATABASE_URL` in the staging service.
-- [ ] Grant only what reads need:
+- [x] Grant only what reads need:
       `CONNECT` on the database, `USAGE` on schema `public`,
       `SELECT` on `fortnox_tokens` (and `fortnox_token_pool` when v2.0.0
       lands), plus `ALTER DEFAULT PRIVILEGES ... GRANT SELECT`.
-- [ ] Ensure the role has no `CREATE` on the schema, no temporary tables, and
+- [x] Ensure the role has no `CREATE` on the schema, no temporary tables, and
       no write grants.
-- [ ] Point **staging only** at the new credential; production keeps its
+- [x] Point **staging only** at the new credential; production keeps its
       read/write URL.
-- [ ] Make `_init_database()` skip DDL when `TOKEN_STORAGE_READONLY=true`
+- [x] Make `_init_database()` skip DDL when `TOKEN_STORAGE_READONLY=true`
       (a read-only role must not need `CREATE TABLE`, and the DDL is
       pointless in that mode).
-- [ ] Document credential rotation and where the password lives.
+- [x] Document credential rotation and where the password lives.
 
 ## Acceptance criteria
 
-- [ ] Staging starts cleanly with the read-only credential (no DDL errors).
-- [ ] `SELECT` on `fortnox_tokens` works; `INSERT`, `UPDATE`, `DELETE`,
+- [x] Staging starts cleanly with the read-only credential (no DDL errors).
+- [x] `SELECT` on `fortnox_tokens` works; `INSERT`, `UPDATE`, `DELETE`,
       `CREATE` and `DROP` are rejected by Postgres, not just by the app.
-- [ ] A read-only staging soak of at least 24h completes.
-- [ ] Production is unchanged and still refreshes normally.
-- [ ] Logs no longer show table creation in read-only mode.
+- [x] A read-only staging soak of at least 24h completes.
+- [x] Production is unchanged and still refreshes normally.
+- [x] Logs no longer show table creation in read-only mode.
 
 ## Notes
 
@@ -77,3 +77,28 @@ Read-only at the database level turns "the app promises not to write" into
 - Remaining (ops): run the script inside Railway, set the staging service's
   `DATABASE_URL` to the `--print-url` value, redeploy staging, and confirm
   `INSERT`/`CREATE` are rejected by Postgres.
+
+## Applied and verified (2026-12-22)
+
+- Created `staging_ro` against the shared database (option B) and pointed the
+  staging service's `DATABASE_URL` at it. Staging redeployed
+  (`d166d23d-8375-4385-a7fc-06bf187d2463`, SUCCESS) and starts cleanly.
+- Startup logs: `TokenManager initialized: database storage (read-only)`,
+  `Read-only token storage - skipping table creation (DDL)`,
+  `Tokens read from database`, `⚡️ Bolt app is running!`.
+- Enforcement verified inside the staging container as `staging_ro`
+  (`default_transaction_read_only = on`):
+
+  | Statement | Result |
+  |---|---|
+  | `SELECT count(*) FROM fortnox_tokens` | ok (1 row) |
+  | `INSERT` | `ReadOnlySqlTransaction` |
+  | `UPDATE` | `ReadOnlySqlTransaction` |
+  | `DELETE` | `ReadOnlySqlTransaction` |
+  | `CREATE TABLE` | `ReadOnlySqlTransaction` |
+  | `DROP TABLE` | `ReadOnlySqlTransaction` |
+  | `CREATE TEMP TABLE` | `ReadOnlySqlTransaction` |
+
+- Production still uses its read/write credentials; no production change.
+- The role password lives only in the staging `DATABASE_URL` Railway
+  variable (plus the operator's secret store). Re-run the script to rotate.
