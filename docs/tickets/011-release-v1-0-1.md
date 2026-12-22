@@ -146,5 +146,6 @@ policy ✅. Remaining work in this ticket is the soak and the release itself.
 | 2026-12-22 07:39 | read-only DB role applied (`d166d23d`), soak restarts |
 | 2026-12-22 09:28 | `SLACK_ADMIN_CHANNEL_ID` set (`5d50f5d2`), soak restarts |
 | 2026-12-22 09:35 | `e538bc6` `/bot status` deployed (`74e29c30`), soak restarts |
-| 2026-12-23 09:35 | earliest 24h all-clear → fast-forward `main` |
+| 2026-12-22 09:42 | `3d095ff` version reporting deployed (`1d03a82e`), soak restarts |
+| 2026-12-23 09:42 | earliest 24h all-clear → fast-forward `main` (freeze pushes) |
 
