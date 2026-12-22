@@ -60,6 +60,22 @@ Covers the socket watchdog, reconnect backoff, startup refresh retries,
 health endpoint and read-only token reloader. These must stay fast (<1s) and
 must not import Slack or Fortnox clients.
 
+### Watchdog drill (local Docker only)
+
+Railway containers have no `CAP_NET_ADMIN`, so the fault must be injected
+locally:
+
+```bash
+# env file: real staging Slack tokens, dummy FORTNOX_* values,
+# TOKEN_STORAGE_READONLY=true, no DATABASE_URL; chmod 600, delete afterwards
+DRILL_ENV_FILE=/tmp/drill.env ./scripts/drill_watchdog.sh
+```
+
+The script runs the production image with `--cap-add=NET_ADMIN`, allows
+`api.slack.com` so the admin alert can still be sent, drops the rest of
+`:443`, and expects the process to exit **42** after 180s. It never touches
+the database or the Fortnox API.
+
 ### Test Fortnox API Connection
 To test the Fortnox API integration:
 ```bash
@@ -323,16 +339,10 @@ Notes:
   files as root from a staging shell.
 - The container has **no `CAP_NET_ADMIN`**, so `iptables` cannot be used even
   as root. Railway does not expose `cap_add`/privileged mode. Do network-fault
-  drills **locally** instead:
-
-  ```bash
-  docker build -f deployment/Dockerfile -t fortnox-bot:drill .
-  docker run --rm --cap-add=NET_ADMIN --env-file drill.env fortnox-bot:drill
-  docker exec <container> sh -c "apt-get update -qq && apt-get install -y iptables"
-  ```
-
-  Keep iptables out of `deployment/Dockerfile`: the production image must not
-  carry it.
+  drills **locally** with `scripts/drill_watchdog.sh` (it runs the image with
+  `--cap-add=NET_ADMIN` and installs iptables only inside that throwaway
+  container). Keep iptables out of `deployment/Dockerfile`: the production
+  image must not carry it.
 
 ---
 

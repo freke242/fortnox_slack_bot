@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+#
+# Local Socket Mode watchdog drill.
+#
+# Railway containers have no CAP_NET_ADMIN, so a fault cannot be injected
+# there. Run the bot image locally with NET_ADMIN, cut the Socket Mode
+# traffic while leaving api.slack.com reachable (so the admin alert can be
+# sent), and confirm the watchdog exits with code 42 after 180s.
+#
+# Requirements:
+#   - docker (and membership in the docker group)
+#   - an env file with real Slack credentials and dummy FORTNOX_* values,
+#     TOKEN_STORAGE_READONLY=true and NO DATABASE_URL, e.g.:
+#
+#       SLACK_BOT_TOKEN=xoxb-...
+#       SLACK_SIGNING_SECRET=...
+#       SLACK_APP_TOKEN=xapp-...
+#       FORTNOX_CLIENT_ID=drill-not-used
+#       FORTNOX_CLIENT_SECRET=drill-not-used
+#       FORTNOX_ACCESS_TOKEN=drill-not-used
+#       FORTNOX_REFRESH_TOKEN=drill-not-used
+#       TOKEN_STORAGE_READONLY=true
+#       PORT=3000
+#       SLACK_ADMIN_CHANNEL_ID=<optional DM/channel id>
+#
+#   chmod 600 that file and delete it afterwards.
+#
+# Usage:
+#   DRILL_ENV_FILE=/tmp/drill.env ./scripts/drill_watchdog.sh
+#
+# Exit code: 0 when the watchdog exited 42, 1 otherwise.
+#
+set -euo pipefail
+
+DRILL_ENV_FILE=${DRILL_ENV_FILE:-/tmp/opencode/drill.env}
+IMAGE=${IMAGE:-fortnox-bot:drill}
+NAME=${NAME:-fortnox-drill}
+LOG=${LOG:-/tmp/opencode/drill_container.log}
+HEALTH_PORT=${HEALTH_PORT:-3000}
+
+if [ ! -r "$DRILL_ENV_FILE" ]; then
+    echo "❌ DRILL_ENV_FILE not readable: $DRILL_ENV_FILE" >&2
+    exit 2
+fi
+if ! grep -q '^SLACK_APP_TOKEN=' "$DRILL_ENV_FILE"; then
+    echo "❌ $DRILL_ENV_FILE has no SLACK_APP_TOKEN" >&2
+    exit 2
+fi
+if ! grep -q '^TOKEN_STORAGE_READONLY=true' "$DRILL_ENV_FILE"; then
+    echo "❌ set TOKEN_STORAGE_READONLY=true in $DRILL_ENV_FILE" >&2
+    exit 2
+fi
+if grep -q '^DATABASE_URL=' "$DRILL_ENV_FILE"; then
+    echo "❌ remove DATABASE_URL: the drill must not reach the shared DB" >&2
+    exit 2
+fi
+
+cleanup() {
+    docker rm -f "$NAME" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+echo "== build =="
+docker build -f deployment/Dockerfile -t "$IMAGE" . >/tmp/drill_build.log 2>&1
+tail -2 /tmp/drill_build.log
+
+echo "== run (NET_ADMIN) =="
+docker rm -f "$NAME" >/dev/null 2>&1 || true
+docker run -d --name "$NAME" \
+    --cap-add=NET_ADMIN \
+    --env-file "$DRILL_ENV_FILE" \
+    -p "127.0.0.1:${HEALTH_PORT}:${HEALTH_PORT}" \
+    "$IMAGE" >/dev/null
+
+echo "== wait for Bolt =="
+for _ in $(seq 1 60); do
+    if docker logs "$NAME" 2>&1 | grep -q "Bolt app is running"; then
+        break
+    fi
+    sleep 2
+done
+docker logs "$NAME" 2>&1 | tail -4
+
+echo "== iptables (drill container only; not in the image) =="
+docker exec "$NAME" sh -c "apt-get update -qq && apt-get install -y -qq iptables >/dev/null 2>&1"
+docker exec "$NAME" iptables --version
+
+sleep 6
+echo "== healthz before the fault =="
+curl -s "http://127.0.0.1:${HEALTH_PORT}/healthz" || true
+echo
+
+echo "== allow api.slack.com, drop the rest of :443 =="
+API_IPS=$(docker exec "$NAME" python -c \
+    "import socket;print(' '.join(sorted(socket.gethostbyname_ex('slack.com')[2])))")
+echo "api ips: $API_IPS"
+for ip in $API_IPS; do
+    docker exec "$NAME" iptables -A OUTPUT -p tcp -d "$ip" --dport 443 -j ACCEPT
+done
+docker exec "$NAME" iptables -A OUTPUT -p tcp --dport 443 -j DROP
+
+echo "== wait for watchdog exit (max 7 min) =="
+for _ in $(seq 1 210); do
+    if [ "$(docker inspect -f '{{.State.Running}}' "$NAME")" != "true" ]; then
+        break
+    fi
+    sleep 2
+done
+
+docker logs "$NAME" > "$LOG" 2>&1 || true
+echo "== relevant log lines =="
+grep -E "watchdog|down|CRITICAL|Admin alert|admin alert|Bolt|restored|Exiting" "$LOG" | tail -20 || true
+
+EXIT_CODE=$(docker inspect -f '{{.State.ExitCode}}' "$NAME")
+echo "== exit code: $EXIT_CODE (expected 42) =="
+echo "full log: $LOG"
+
+if [ "$EXIT_CODE" != "42" ]; then
+    echo "❌ drill failed: expected exit 42" >&2
+    exit 1
+fi
+echo "✅ watchdog drill passed"
