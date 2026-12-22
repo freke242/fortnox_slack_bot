@@ -293,6 +293,37 @@ reconnect loops, redeploy/restart the service.
 2. Verify Socket Mode is enabled in Slack App settings
 3. Check `.env` file has all required tokens
 
+### `railway ssh`: "No registered SSH keys found" or "Host key verification failed"
+**Cause (keys)**: Railway has no SSH key for your account yet.
+**Cause (host key)**: `ssh.railway.com` is not in `~/.ssh/known_hosts`, so
+OpenSSH asks for confirmation; with no GUI it calls `ssh-askpass`, which is
+usually not installed → `Host key verification failed`.
+
+**Fix** (one-time, per machine):
+
+```bash
+# 1. Register a local key (use an unencrypted key, or have ssh-agent running)
+railway ssh keys add -k ~/.ssh/id_ed25519.pub -n "$(hostname)"
+
+# 2. Trust the Railway SSH host (its CLI does not ship the host key)
+ssh-keyscan -t ed25519 ssh.railway.com >> ~/.ssh/known_hosts
+
+# 3. Verify
+railway ssh --service staging -- python -c "print('ssh-ok')"
+```
+
+Notes:
+- `railway ssh` uses its own key scan; `-i/--identity-file` forces a specific
+  private key if the wrong one is picked.
+- `railway ssh keys list` shows what is registered; `railway ssh config
+  --dry-run --service staging` prints the generated OpenSSH block
+  (`HostName ssh.railway.com`, service-specific user).
+- The interactive shell runs as **root** in the container while the bot runs
+  as `botuser`. That is convenient for diagnostics but do not write token
+  files as root from a staging shell.
+- The slim image has no `iptables`/`nft`/`tc`; install them with `apt-get` if
+  you are doing network-fault drills (they disappear on restart).
+
 ---
 
 ## 📝 Code Style Guidelines
