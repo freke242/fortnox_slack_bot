@@ -1,0 +1,63 @@
+# 013 — Read-only database role for staging
+
+**Status:** Open
+**Priority:** P2
+**Branch:** `stability_fixes`
+**Files:** `src/token_manager.py`, Railway staging variables, docs
+**Depends on:** none (pairs with [012](012-staging-token-reload.md))
+
+## Problem
+
+`TOKEN_STORAGE_READONLY=true` is enforced **in the application only**.
+Staging connects to the same Postgres database with the same superuser
+credentials as production:
+
+- same `DATABASE_URL` / `postgres` user in both services
+- `save_tokens()` is a no-op, but a bug, a manual script run with the env var
+  unset, or a future code path can still write
+- a write in staging rotates/burns the refresh token production depends on,
+  which is the exact outage mode we are trying to eliminate
+- `_init_database()` even runs `CREATE TABLE IF NOT EXISTS ...` on every
+  staging start
+
+Read-only at the database level turns "the app promises not to write" into
+"the database refuses to accept writes".
+
+## Tasks
+
+- [ ] Choose the mechanism:
+  - **A. Railway-managed read-only credential** (`railway connect --read-only`)
+        if it can be used as a service variable, or
+  - **B. A dedicated `staging_ro` role** with an explicit password and its own
+        `DATABASE_URL` in the staging service.
+- [ ] Grant only what reads need:
+      `CONNECT` on the database, `USAGE` on schema `public`,
+      `SELECT` on `fortnox_tokens` (and `fortnox_token_pool` when v2.0.0
+      lands), plus `ALTER DEFAULT PRIVILEGES ... GRANT SELECT`.
+- [ ] Ensure the role has no `CREATE` on the schema, no temporary tables, and
+      no write grants.
+- [ ] Point **staging only** at the new credential; production keeps its
+      read/write URL.
+- [ ] Make `_init_database()` skip DDL when `TOKEN_STORAGE_READONLY=true`
+      (a read-only role must not need `CREATE TABLE`, and the DDL is
+      pointless in that mode).
+- [ ] Document credential rotation and where the password lives.
+
+## Acceptance criteria
+
+- [ ] Staging starts cleanly with the read-only credential (no DDL errors).
+- [ ] `SELECT` on `fortnox_tokens` works; `INSERT`, `UPDATE`, `DELETE`,
+      `CREATE` and `DROP` are rejected by Postgres, not just by the app.
+- [ ] A read-only staging soak of at least 24h completes.
+- [ ] Production is unchanged and still refreshes normally.
+- [ ] Logs no longer show table creation in read-only mode.
+
+## Notes
+
+- Keep `TOKEN_STORAGE_READONLY=true` as well: defence in depth and a clear
+  signal to the refresh logic.
+- If the Railway-managed credential restarts Postgres when created, schedule
+  it (it briefly interrupts production).
+- This ticket is hardening, not a blocker for [011](011-release-v1-0-1.md);
+  the app-level guard plus the bootstrap script refusal already cover the
+  common cases.
