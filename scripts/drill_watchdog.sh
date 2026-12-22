@@ -21,7 +21,14 @@
 #       FORTNOX_REFRESH_TOKEN=drill-not-used
 #       TOKEN_STORAGE_READONLY=true
 #       PORT=3000
-#       SLACK_ADMIN_CHANNEL_ID=<optional DM/channel id>
+#       SLACK_ADMIN_CHANNEL_ID=<optional admin id>
+#
+#   SLACK_ADMIN_CHANNEL_ID must be an id that *this* app can post to. Use a
+#   member id (U...) - chat.postMessage opens the DM for you and no im:write
+#   scope is needed. A channel id (C.../G...) works if the bot is a member.
+#   A DM id (D...) only works when it is the DM between this exact app and
+#   that user; the D... that Slack shows when you click your own avatar is
+#   your self-DM and always fails with channel_not_found.
 #
 #   chmod 600 that file and delete it afterwards.
 #

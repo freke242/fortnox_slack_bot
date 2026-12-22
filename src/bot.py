@@ -701,6 +701,16 @@ def _post_admin_alert(text: str) -> None:
         logger.info("📨 Admin alert sent")
     except Exception as e:
         logger.error(f"❌ Failed to send admin alert: {e}")
+        if "channel_not_found" in str(e):
+            logger.error(
+                "   SLACK_ADMIN_CHANNEL_ID=%s is not reachable by this app. "
+                "Use your member ID (U..., the DM is created automatically) or "
+                "a channel ID (C.../G...) the bot is a member of. A D... id "
+                "only works for the DM between this app and that user - the "
+                "D... shown when you click your own avatar is your self-DM "
+                "and never works.",
+                admin_channel,
+            )
 
 
 def _fortnox_client_ready():

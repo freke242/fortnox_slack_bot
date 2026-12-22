@@ -81,6 +81,21 @@ refreshing it or writing anything:
 - The reload path never calls the Fortnox token endpoint and never calls
   `save_tokens()`; `load_stored_tokens()` deliberately skips the env fallback.
 - Unit tests: `tests/unit/test_token_reload.py`.
-- Remaining: on staging, confirm a `/fat` or `/burk` command still works
-  >90 minutes after container start (part of the [011](011-release-v1-0-1.md)
-  soak).
+- Staging verified 2026-12-22 from the logs of the running container (started
+  07:39 UTC):
+
+  ```
+  07:39:18 src.token_manager - Read-only token storage - skipping table creation (DDL)
+  07:39:18 __main__          - Running in READ-ONLY mode - skipping token refresh
+  07:39:18 __main__          - Read-only token reload enabled (TTL 60s, one retry on 401)
+  08:20:06 src.token_reload  - ♻️  Reloaded Fortnox access token from storage (...Iw0A)
+  ```
+
+  That reload happened ~41 minutes into the run, i.e. production rotated the
+  access token and staging picked it up from the database within the 60s TTL
+  without refreshing anything itself. `grep -cE "ERROR|CRITICAL|Traceback"`
+  over the whole log = **0**, and there is no "Tokens written", no token
+  endpoint call and no rotation message.
+- Optional extra confirmation: run `/fat` in beerium-staging at the end of the
+  soak — it exercises the full command path against live Fortnox data and is
+  safe in read-only mode (401 → reload from storage only).

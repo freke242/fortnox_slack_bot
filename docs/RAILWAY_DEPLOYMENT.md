@@ -95,6 +95,54 @@ Each Railway service has its **own Slack app**; tokens are never shared.
   non-production workspace; run local drills/tests against it sequentially
   rather than maintaining a third workspace.
 
+## Admin alerts (`SLACK_ADMIN_CHANNEL_ID`)
+
+Alerts are sent when the bot hits a real problem: a startup token refresh that
+never succeeds, a refresh **timeout** (Fortnox may have rotated the refresh
+token), or the Socket Mode watchdog giving up after 180s. Normal operation is
+silent — no alert means no failure.
+
+The value may be either a **member ID** (`U…`) or a **channel ID** (`C…`/`G…`):
+
+| Value | Who sees it | Needs |
+|---|---|---|
+| `U…` member ID | only that person, as a DM | nothing; Slack creates the DM |
+| `C…`/`G…` channel | everyone in the channel | the bot must be a member |
+
+`chat:write` is enough for both — no `im:write`, no `conversations.open`, no
+reinstall.
+
+### ⚠️ Never use the `D…` id from your own avatar
+
+Clicking your own avatar and copying the "channel id" yields the ID of your
+**self-DM** (the "You" conversation). It is structurally a DM channel, so
+Slack shows a `D…` id, but **no bot can ever post into it** — the alert fails
+with `channel_not_found`. The same is true for any `D…` id that belongs to a
+different app or workspace.
+
+A `D…` id is only valid when it is the DM between *this* app and that user.
+Since an app-specific DM may not exist yet, prefer the `U…` member ID.
+
+### Current values
+
+| Service | `SLACK_ADMIN_CHANNEL_ID` | Resolves to | Verified |
+|---|---|---|---|
+| `production` | `U01QTV8UE6B` | `D09JCTXTFLZ` | 2026-12-22, test DM delivered |
+| `staging` | unset (add `U09NMKF60CD`) | `D09P44XTBJM` | 2026-12-22, alert path tested |
+
+Get your member ID with **avatar → Profile → ⋯ → Copy member ID** (it starts
+with `U`). Changing the variable redeploys the service, which restarts the
+bot — harmless, but it resets the staging soak clock.
+
+To test the path without breaking anything, post once with the service's bot
+token (this sends one DM, it does not start a second Socket Mode client):
+
+```bash
+railway variables --service production --json > /tmp/vars.json
+# POST https://slack.com/api/chat.postMessage
+#   channel = <member id>   text = "test alert"   (Bearer = SLACK_BOT_TOKEN)
+```
+
 
 ## Token Management (NEW - 2025-10-25)
 
