@@ -1,0 +1,25 @@
+# Keep the local build context small and secrets out of it.
+# The Dockerfile copies only requirements.txt, src/, scripts/ and the entrypoint.
+.env
+.env.*
+!.env.example
+
+venv/
+.git/
+.gitignore
+.railwayignore
+
+__pycache__/
+*.py[cod]
+*$py.class
+
+fortnox_tokens*.json
+fortnox_token_pool.json
+debug_curl_command.sh
+
+tests/
+docs/
+*.md
+.vscode/
+.idea/
+.DS_Store

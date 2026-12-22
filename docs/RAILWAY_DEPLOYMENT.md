@@ -69,6 +69,33 @@ Refreshing Fortnox access token...
 ✅ **Logs**: View all bot activity in Railway dashboard
 ✅ **Free tier**: Includes 500 hours/month (enough for 24/7 operation)
 
+## Environments and Slack workspaces
+
+Each Railway service has its **own Slack app**; tokens are never shared.
+
+| Railway service | Slack workspace | Bot user | Notes |
+|---|---|---|---|
+| `production` | `beerium.slack.com` (Beerium) | `U09JCTXL29X` | read/write DB, owns token rotation |
+| `staging` | `beerium-staging.slack.com` (display name `beerium-staging`, formerly `kensander.slack.com`) | `U09NMPNNCAH` | read-only DB (`staging_ro`), no token refresh |
+
+- Renaming a workspace URL is cosmetic: it does **not** change bot/app
+  tokens, so no Railway change or redeploy is needed.
+- Verify the mapping at any time:
+
+  ```bash
+  # prints team + url for the token in the service's variables
+  railway variables --service staging --json > /tmp/vars.json
+  # then POST https://slack.com/api/auth.test with SLACK_BOT_TOKEN
+  ```
+
+- Never install a development/staging app in the Beerium (production)
+  workspace: two apps receiving the same events cause duplicate or
+  load-balanced replies.
+- `beerium-develop` is not used by any service today. Staging doubles as the
+  non-production workspace; run local drills/tests against it sequentially
+  rather than maintaining a third workspace.
+
+
 ## Token Management (NEW - 2025-10-25)
 
 The bot uses persistent file storage for tokens (`fortnox_tokens.json`) to handle Fortnox's token rotation.
