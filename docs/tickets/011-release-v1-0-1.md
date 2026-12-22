@@ -50,3 +50,24 @@ Or redeploy the previous known-good deployment
 - [ ] A simulated wedge triggers automatic recovery.
 - [ ] No tokens were rewritten by the deploy (refresh tail changes only via
       normal rotation).
+
+## Progress (2026-12-22)
+
+- v1.0.1 section added to `docs/CHANGELOG.md`.
+- Hardened branch `14cc403` deployed to staging (deployment
+  `485a3823-0921-4d90-94c1-3ee6f9e4256c`, SUCCESS) by fast-forwarding the
+  `staging` branch.
+- Staging startup verified: `Read-only token storage - skipping table
+  creation (DDL)`, `Read-only token reload enabled (TTL 60s, one retry on
+  401)`, `Health endpoint listening on http://0.0.0.0:3000/healthz`,
+  `⚡️ Bolt app is running!` on attempt #1, and zero `Tokens written`/ERROR
+  lines.
+- Production untouched (`origin/main` @ `f7de5f6`, deployment `6b1b7687`).
+- Soak started 2026-12-22 08:05 CET.
+- Outstanding before the release:
+  - 24–48h soak on staging.
+  - Watchdog drill (block egress / stop the session) — needs SSH access
+    (`railway ssh keys add`) or a temporary start command.
+  - Confirm `/healthz` from inside the container, then optionally set the
+    Railway healthcheck path.
+  - Fast-forward `main` and watch the production startup logs.
