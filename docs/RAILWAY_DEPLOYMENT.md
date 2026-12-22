@@ -258,6 +258,43 @@ python scripts/bootstrap_tokens.py --replace   # validate, write, rotate
 - Wait 3-5 minutes and try again
 - Check logs for "Rate limit exceeded" messages
 
+### Fortnox requests time out
+
+Every Fortnox **data** request (articles, kegs, price lists) is bounded by a
+connect/read timeout pair:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `FORTNOX_HTTP_CONNECT_TIMEOUT` | `5` | seconds to establish TCP/TLS |
+| `FORTNOX_HTTP_TIMEOUT` | `20` | seconds to receive the response |
+
+A stalled call now surfaces as `⏱️ Fortnox svarade inte i tid` in Slack and a
+WARNING with the endpoint, instead of blocking a Bolt handler thread forever
+(or hanging the startup price-list load). It does not send an admin alert: a
+single slow call is not an incident. The token refresh keeps its own, much
+larger budget (45 s, see below) because a false timeout there can cost a
+manual re-authorization.
+
+### Rotation marker (`fortnox_token_rotation`)
+
+Fortnox invalidates the old refresh token the moment a refresh succeeds. A
+crash, deploy or failed write between the response and the database write
+loses the grant. Production therefore writes a `pending` row **before** each
+refresh and flips it to `done` after the rotated pair is saved:
+
+```sql
+SELECT state, started_at, finished_at, host, detail
+FROM fortnox_token_rotation WHERE id = 1;
+```
+
+- `pending` and older than the refresh budget at startup: the previous attempt
+  may have died in the window. The bot logs CRITICAL, sends one alert, and
+  lets the startup refresh decide. Success clears it silently; `invalid_grant`
+  makes the alert say **rotation loss confirmed** with the timestamps.
+- A failed marker write makes the bot skip the refresh (fail closed) and
+  retry in minutes, rather than rotate without a record.
+- Staging (`staging_ro`) never writes this table; only production does.
+
 ## Manual Redeploy
 
 To trigger a redeploy after code changes:
@@ -288,6 +325,10 @@ curl -s localhost:3000/healthz | jq
   "last_session_established": "2026-12-22T08:10:04+00:00",
   "last_token_refresh": "2026-12-22T08:10:02+00:00",
   "last_token_reload": null,
+  "last_refresh_ms": 221,
+  "max_refresh_ms": 1234,
+  "last_save_ms": 3,
+  "refresh_timeout_ms": 45000,
   "uptime_seconds": 4213
 }
 ```
@@ -295,6 +336,16 @@ curl -s localhost:3000/healthz | jq
 - `200` while the Socket Mode session is connected, `503` otherwise.
 - `/` returns a one-line text status.
 - It exposes no tokens, environment values or internals.
+
+**Refresh timing.** `last_refresh_ms` is the whole last refresh (request
+plus storage write), `last_save_ms` the storage write alone and
+`max_refresh_ms` the worst value since the process started.
+`refresh_timeout_ms` is the budget the code actually uses. The interesting
+number is not the HTTP round trip but the save: Fortnox invalidates the old
+refresh token before we write the new pair, so a slow or failed write is the
+window that can lose the grant. Collect at least a week (~200 samples at the
+50-minute cadence) before changing the timeout; if the worst values grow,
+**raise** the budget rather than shorten it.
 
 To use it as a Railway health check: **Settings → Healthcheck Path →
 `/healthz`**. Railway will then restart a container that reports degraded,
@@ -344,6 +395,9 @@ also available from Slack:
 - `status` / `hälsa` / `health` are accepted; plain `/bot` still prints help.
 - It reports the same `HealthState` snapshot as `/healthz` plus the storage
   mode, the admin alert target and the commit, and never exposes tokens.
+- In production the refresh line carries the measured duration, e.g.
+  `Tokenförnyelse: var 50:e minut — senast 2026-12-22 09:33:12Z (221 ms, max 1.2 s)`;
+  the max is shown only once it differs from the last sample.
 - Formatting lives in `src/status_report.py` so it is unit tested without
   Slack or network access.
 

@@ -117,6 +117,8 @@ fortnox_slack_bot/
 │   ├── reconnect_backoff.py   # Exponential backoff for handler restarts
 │   ├── startup_refresh.py     # Bounded retries for startup token refresh
 │   ├── token_reload.py        # Read-only token reload (staging)
+│   ├── refresh_metrics.py     # Refresh timing + warning thresholds (pure)
+│   ├── status_report.py       # /bot status text (pure, unit tested)
 │   └── health.py              # /healthz endpoint
 ├── tests/                      # Test suite
 │   ├── unit/                  # Fast stdlib unittest suite (no network)
@@ -271,6 +273,23 @@ The `fortnox_client.py` implements automatic pagination:
   - User-friendly message is displayed: "API rate limit exceeded, please wait a few minutes"
   - ⚠️ **IMPORTANT**: If you hit rate limits during testing, wait 3-5 minutes before retrying
 
+### Fortnox request timeouts
+
+`FortnoxClient._make_request()` passes `timeout=(connect, read)` on every
+call: `FORTNOX_HTTP_CONNECT_TIMEOUT` (default 5s) and `FORTNOX_HTTP_TIMEOUT`
+(default 20s). A timeout raises `FortnoxTimeoutError`, which the command
+handlers turn into `⏱️ Fortnox svarade inte i tid` instead of a traceback. Do
+not reuse the refresh budget: a slow refresh costs seconds, a false refresh
+timeout can cost a manual re-authorization.
+
+### Rotation marker
+
+Production writes `fortnox_token_rotation.state='pending'` before calling the
+token endpoint and flips it to `done` after `save_tokens()`. A marker still
+pending at startup (older than the refresh budget) is reported with its
+timestamp and host. Read-only staging never touches the table. A failed
+marker write aborts the refresh (fail closed) and retries in minutes.
+
 ### Data Type Handling
 - `QuantityInStock` may be returned as string or number - code handles both
 - Always convert to float before comparison
@@ -375,9 +394,16 @@ Notes:
 
 ## 🚀 Recent Changes
 
-### 2026-12-22: v1.0.1 hardening (tickets 005–013)
+### 2026-12-22: v1.0.1 hardening (tickets 005–019)
 - **Reconnect backoff** (`src/reconnect_backoff.py`): 5s → 60s with ±20%
   jitter; resets after a session stays up for 5 minutes.
+- **Refresh timing** (`src/refresh_metrics.py`): request/save/total ms, a
+  warning at 25% of the 45s budget, and the last/max values in `/healthz`
+  and `/bot status`.
+- **Request timeouts** (`src/fortnox_client.py`): bounded connect/read on
+  every Fortnox data call, with `FortnoxTimeoutError` surfaced to the user.
+- **Rotation marker** (`src/token_manager.py`): `pending` before the refresh,
+  `done` after the save; a stale marker is reported at startup.
 - **Bounded startup refresh** (`src/startup_refresh.py`): one admin alert,
   retries at 30s/60s/120s, no retry on `invalid_grant`, then exit non-zero
   instead of sleeping an hour.

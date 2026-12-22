@@ -1,6 +1,6 @@
 # 017 — Measure Fortnox token-refresh latency
 
-**Status:** Open
+**Status:** Done
 **Priority:** P1
 **Branch:** `stability_fixes`
 **Files:** `src/bot.py`, `src/health.py`, `src/status_report.py`,
@@ -63,28 +63,28 @@ One constant, three measurements, two surfaces.
 
 ## Tasks
 
-- [ ] Introduce `REFRESH_TIMEOUT_SECONDS` and use it in both POSTs.
-- [ ] Time request / save / total; emit the success line every refresh.
-- [ ] Warnings at 25% of the budget and at a 2 s save (no alert spam: warn on
+- [x] Introduce `REFRESH_TIMEOUT_SECONDS` and use it in both POSTs.
+- [x] Time request / save / total; emit the success line every refresh.
+- [x] Warnings at 25% of the budget and at a 2 s save (no alert spam: warn on
       the log, the existing admin alert stays reserved for failures).
-- [ ] `HealthState.mark_token_refresh(...)` accepts the measurements; add the
+- [x] `HealthState.mark_token_refresh(...)` accepts the measurements; add the
       four keys to `snapshot()` (update `test_payload_has_no_secret_fields`).
-- [ ] `/bot status`: show last and max refresh duration when known.
-- [ ] Unit tests: formatting of ms and percentages, thresholds, snapshot
+- [x] `/bot status`: show last and max refresh duration when known.
+- [x] Unit tests: formatting of ms and percentages, thresholds, snapshot
       fields, and that `/bot status` omits the line before the first refresh.
-- [ ] Document in `docs/RAILWAY_DEPLOYMENT.md` → Monitoring, and record the
+- [x] Document in `docs/RAILWAY_DEPLOYMENT.md` → Monitoring, and record the
       probe result as the baseline.
 
 ## Acceptance criteria
 
-- [ ] Every successful refresh logs one line with the duration and the share
+- [x] Every successful refresh logs one line with the duration and the share
       of the budget used.
-- [ ] `curl /healthz` exposes `last_refresh_ms`, `max_refresh_ms`,
+- [x] `curl /healthz` exposes `last_refresh_ms`, `max_refresh_ms`,
       `last_save_ms`, `refresh_timeout_ms`.
-- [ ] `/bot status` answers "how long did the last refresh take, and the
+- [x] `/bot status` answers "how long did the last refresh take, and the
       worst?" without reading logs.
-- [ ] No token, secret or SQL is logged; only durations.
-- [ ] Unit tests stay under a second and import neither Slack nor Fortnox.
+- [x] No token, secret or SQL is logged; only durations.
+- [x] Unit tests stay under a second and import neither Slack nor Fortnox.
 
 ## Decision rule once data exists
 
@@ -107,3 +107,9 @@ One constant, three measurements, two surfaces.
 - v2.0.0's token pool remains the full answer to rotation loss. This ticket
   produces the evidence that says how much of the risk is timeout-related
   (probably very little) and how much is crash/save-related.
+
+## Shipped
+
+Implemented on `stability_fixes` and soaked on the `staging` service before
+v1.0.1; see [011](011-release-v1-0-1.md) for the deploy ids and the soak
+window.

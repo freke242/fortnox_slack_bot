@@ -43,19 +43,19 @@ the `token_system` branch (`e360473`).
 | [014](014-egress-hardening-and-alert-targets.md) | Egress hardening evaluation + alert-target hardening | P2 | Done |
 | [015](015-bot-status-command.md) | `/bot status` health command | P2 | Done |
 | [016](016-version-number.md) | Version number as a single source of truth | P2 | Done |
-| [017](017-refresh-latency-instrumentation.md) | Measure Fortnox token-refresh latency | P1 | Open |
-| [018](018-fortnox-request-timeouts.md) | Explicit timeouts on Fortnox API requests | P1 | Open |
-| [019](019-crash-safe-rotation-marker.md) | Crash-safe rotation marker (v2-lite) | P2 | Open |
+| [017](017-refresh-latency-instrumentation.md) | Measure Fortnox token-refresh latency | P1 | Done |
+| [018](018-fortnox-request-timeouts.md) | Explicit timeouts on Fortnox API requests | P1 | Done |
+| [019](019-crash-safe-rotation-marker.md) | Crash-safe rotation marker (v2-lite) | P2 | Done |
 
 ## Progress
 
-- Done: 14 / 19
+- Done: 17 / 19
 - In progress: 2 (004 live replace, 011 soak/release)
-- Open: 3 (017 refresh latency, 018 request timeouts, 019 rotation marker)
+- Open: 0
 - Blocked: 0
 - P0 remaining: 2 (004 awaiting a fresh grant, 011 soak + release)
-- P1 remaining: 2 (017, 018)
-- P2 remaining: 1 (019)
+- P1 remaining: 0
+- P2 remaining: 0
 
 ## How to update a ticket
 

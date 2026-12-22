@@ -33,6 +33,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   application guard is bypassed.
 - Unit tests for the watchdog, backoff, startup retries, health endpoint and
   token reloader (`tests/unit/`, stdlib `unittest`, no network).
+- Refresh latency instrumentation (`src/refresh_metrics.py`): every successful
+  refresh logs request/save/total milliseconds and the share of the 45 s
+  budget, warns at 25 % of the budget (and at a 2 s storage write), and
+  exposes `last_refresh_ms`, `max_refresh_ms`, `last_save_ms` and
+  `refresh_timeout_ms` via `/healthz` and `/bot status`.
+- Bounded timeouts on every Fortnox data request (`FORTNOX_HTTP_TIMEOUT`,
+  default 20 s; `FORTNOX_HTTP_CONNECT_TIMEOUT`, default 5 s) with a
+  `FortnoxTimeoutError` and a friendly Swedish reply instead of a traceback.
+- Crash-safe rotation marker (`fortnox_token_rotation`): a `pending` row is
+  written before each refresh and flipped to `done` after the rotated pair is
+  persisted. A marker left pending past the refresh budget is reported at
+  startup with its timestamp and host, so a lost rotation is no longer a
+  silent `invalid_grant` up to 50 minutes later.
 
 ### Changed
 - `slack-bolt` 1.18.1 → 1.31.2, `slack_sdk` 3.36.0 → 3.52.0 (upstream Socket

@@ -84,6 +84,30 @@ class TestFormatStatus(unittest.TestCase):
         self.assertIn("aldrig", text)  # no refresh recorded yet
         self.assertIn("inte konfigurerat", text)
 
+    def test_refresh_duration_is_shown_when_measured(self):
+        snapshot = self.snapshot()
+        snapshot["last_token_refresh"] = "2026-12-22T09:33:12+00:00"
+        snapshot["last_refresh_ms"] = 218
+        snapshot["max_refresh_ms"] = 1234
+        text = format_status(snapshot, refresh_interval_minutes=50)
+        self.assertIn(
+            "senast 2026-12-22 09:33:12Z (218 ms, max 1.2 s)", text
+        )
+
+    def test_refresh_duration_is_omitted_before_the_first_refresh(self):
+        text = format_status(self.snapshot(), refresh_interval_minutes=50)
+        self.assertIn("senast aldrig", text)
+        self.assertNotIn("(0 ms", text)
+
+    def test_single_sample_does_not_repeat_the_max(self):
+        snapshot = self.snapshot()
+        snapshot["last_token_refresh"] = "2026-12-22T09:33:12+00:00"
+        snapshot["last_refresh_ms"] = 218
+        snapshot["max_refresh_ms"] = 218
+        text = format_status(snapshot, refresh_interval_minutes=50)
+        self.assertIn("(218 ms)", text)
+        self.assertNotIn("max", text)
+
     def test_version_line_is_omitted_when_unknown(self):
         text = format_status({}, version=None)
         self.assertNotIn("vNone", text)

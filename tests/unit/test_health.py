@@ -51,6 +51,30 @@ class HealthStateTests(unittest.TestCase):
         clock.now = 160.0
         self.assertEqual(state.snapshot()["uptime_seconds"], 60)
 
+    def test_refresh_timing_is_recorded_and_max_is_kept(self):
+        state = HealthState(
+            start_time=0.0, clock=FakeClock(), refresh_timeout_ms=45000
+        )
+        state.mark_token_refresh(request_ms=218, save_ms=3, total_ms=221)
+        payload = state.snapshot()
+        self.assertEqual(payload["last_refresh_ms"], 221)
+        self.assertEqual(payload["last_save_ms"], 3)
+        self.assertEqual(payload["refresh_timeout_ms"], 45000)
+        self.assertEqual(payload["max_refresh_ms"], 221)
+
+        state.mark_token_refresh(request_ms=100, save_ms=2, total_ms=102)
+        payload = state.snapshot()
+        self.assertEqual(payload["last_refresh_ms"], 102)
+        self.assertEqual(payload["max_refresh_ms"], 221)
+
+    def test_refresh_without_measurements_leaves_timings_unset(self):
+        state = HealthState(start_time=0.0, clock=FakeClock())
+        state.mark_token_refresh()
+        payload = state.snapshot()
+        self.assertIsNone(payload["last_refresh_ms"])
+        self.assertIsNone(payload["max_refresh_ms"])
+        self.assertIsNotNone(payload["last_token_refresh"])
+
     def test_payload_has_no_secret_fields(self):
         state = HealthState(start_time=0.0, clock=FakeClock())
         state.set_socket_connected(True)
@@ -64,6 +88,10 @@ class HealthStateTests(unittest.TestCase):
                 "last_session_established",
                 "last_token_refresh",
                 "last_token_reload",
+                "last_refresh_ms",
+                "max_refresh_ms",
+                "last_save_ms",
+                "refresh_timeout_ms",
                 "uptime_seconds",
             },
         )

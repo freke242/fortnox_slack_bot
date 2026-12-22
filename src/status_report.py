@@ -8,6 +8,8 @@ itself except through those arguments.
 """
 from datetime import datetime, timezone
 
+from src.refresh_metrics import format_ms
+
 
 def _utc_now_iso():
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
@@ -37,6 +39,23 @@ def format_timestamp(value, never="aldrig"):
     if "." in text:
         head, _, tail = text.partition(".")
         text = head + ("Z" if tail.endswith("Z") else "")
+    return text
+
+
+def format_refresh_duration(snapshot):
+    """
+    Render the measured refresh duration, or ``None`` before the first one.
+
+    The worst value is only shown when it is larger than the last one; a
+    single sample does not need to be repeated.
+    """
+    last = (snapshot or {}).get("last_refresh_ms")
+    if last is None:
+        return None
+    text = format_ms(last)
+    worst = (snapshot or {}).get("max_refresh_ms")
+    if worst is not None and worst > last:
+        text += f", max {format_ms(worst)}"
     return text
 
 
@@ -100,6 +119,9 @@ def format_status(
 
     if refresh_interval_minutes:
         last_refresh = format_timestamp(snapshot.get("last_token_refresh"))
+        duration = format_refresh_duration(snapshot)
+        if duration:
+            last_refresh = f"{last_refresh} ({duration})"
         lines.append(
             f"• Tokenförnyelse: var {refresh_interval_minutes}:e minut "
             f"— senast {last_refresh}"

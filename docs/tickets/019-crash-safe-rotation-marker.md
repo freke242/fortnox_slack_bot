@@ -1,6 +1,6 @@
 # 019 — Crash-safe rotation marker (v2-lite)
 
-**Status:** Open
+**Status:** Done
 **Priority:** P2
 **Branch:** `stability_fixes`
 **Files:** `src/token_manager.py`, `src/bot.py`, `tests/unit/`,
@@ -67,34 +67,34 @@ the marker — same guard style as the existing `_init_database()` skip.
 
 ## Tasks
 
-- [ ] Table creation guarded by `if self.readonly: return` (never DDL from
+- [x] Table creation guarded by `if self.readonly: return` (never DDL from
       `staging_ro`, which has no `CREATE`).
-- [ ] `mark_rotation_pending(reason)` / `mark_rotation_done()` in
+- [x] `mark_rotation_pending(reason)` / `mark_rotation_done()` in
       `TokenManager`; both return a bool, both log failures but never raise
       into the refresh path.
-- [ ] Wire into `_do_refresh_fortnox_token()` (scheduled, startup and
+- [x] Wire into `_do_refresh_fortnox_token()` (scheduled, startup and
       env-fallback paths all count as one attempt).
-- [ ] Startup check + alert; make the 4xx startup failure message name the
+- [x] Startup check + alert; make the 4xx startup failure message name the
       marker ("rotation loss confirmed at HH:MM UTC on `<host>`").
-- [ ] Short retry path when the marker cannot be written.
-- [ ] Unit tests with a fake connection: pending is written before the POST,
+- [x] Short retry path when the marker cannot be written.
+- [x] Unit tests with a fake connection: pending is written before the POST,
       done after the save, a failed marker write aborts the refresh, read-only
       mode writes nothing, stale pending is reported once.
-- [ ] Runbook entry in `docs/RAILWAY_DEPLOYMENT.md` → Restoring tokens: how to
+- [x] Runbook entry in `docs/RAILWAY_DEPLOYMENT.md` → Restoring tokens: how to
       read the marker and what to do next.
 
 ## Acceptance criteria
 
-- [ ] No refresh can reach Fortnox without a `pending` row being written
+- [x] No refresh can reach Fortnox without a `pending` row being written
       first.
-- [ ] A lost rotation is reported on the *next* start with a timestamp,
+- [x] A lost rotation is reported on the *next* start with a timestamp,
       not discovered 50 minutes later as a bare `invalid_grant`.
-- [ ] `staging_ro` is unaffected: staging starts clean with no write attempt
+- [x] `staging_ro` is unaffected: staging starts clean with no write attempt
       and no error (proves read-only mode is intact).
-- [ ] A successful refresh clears the marker; repeated cycles leave exactly
+- [x] A successful refresh clears the marker; repeated cycles leave exactly
       one row.
-- [ ] Nothing logs the refresh token, only a truncated SHA-256.
-- [ ] If the marker write fails, the bot does not rotate, and it retries in
+- [x] Nothing logs the refresh token, only a truncated SHA-256.
+- [x] If the marker write fails, the bot does not rotate, and it retries in
       minutes rather than in 50.
 
 ## What this does not do
@@ -118,3 +118,9 @@ window is, 019 says whether we survived it.
   instead.
 - Revisit once v2.0.0 lands: the pool supersedes the marker, and the table
   should be dropped rather than left to rot.
+
+## Shipped
+
+Implemented on `stability_fixes` and soaked on the `staging` service before
+v1.0.1; see [011](011-release-v1-0-1.md) for the deploy ids and the soak
+window.

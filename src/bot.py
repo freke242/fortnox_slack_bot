@@ -17,7 +17,11 @@ load_dotenv()
 
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
-from src.fortnox_client import FortnoxClient, FortnoxRateLimitError
+from src.fortnox_client import (
+    FortnoxClient,
+    FortnoxRateLimitError,
+    FortnoxTimeoutError,
+)
 from src.token_manager import TokenManager
 from src.socket_watchdog import run_watchdog
 from src.reconnect_backoff import ReconnectBackoff
@@ -25,6 +29,7 @@ from src.startup_refresh import attempt_startup_refresh
 from src.health import HealthState, start_health_server
 from src.token_reload import ReadOnlyTokenReloader
 from src.status_report import format_status
+from src import refresh_metrics
 from src import __version__
 
 # Configure logging with split streams for Railway
@@ -70,7 +75,11 @@ token_manager = TokenManager()  # Manages persistent token storage
 _refresh_lock = threading.Lock()  # Prevents concurrent token refresh attempts
 
 # Health endpoint state + read-only token reloader (staging), wired at startup.
-health_state = HealthState(version=__version__)
+REFRESH_TIMEOUT_SECONDS = refresh_metrics.DEFAULT_REFRESH_TIMEOUT_SECONDS
+health_state = HealthState(
+    version=__version__,
+    refresh_timeout_ms=int(REFRESH_TIMEOUT_SECONDS * 1000),
+)
 token_reloader = None
 _current_handler = None
 
@@ -79,13 +88,17 @@ _current_handler = None
 _TOKEN_DEAD = object()
 
 
-def refresh_fortnox_token():
+def refresh_fortnox_token(reason="scheduled"):
     """
     Refresh the Fortnox access token using the refresh token.
     Updates the global fortnox_client with the new token.
     Also saves the new refresh token if Fortnox issues one (token rotation).
     
     Fallback behavior: If token from file is expired, tries environment variables.
+    
+    Args:
+        reason: "startup", "scheduled" or the fallback variant; recorded in
+            the rotation marker so a lost rotation has a timestamp and cause.
     
     Returns:
         True if successful
@@ -96,16 +109,104 @@ def refresh_fortnox_token():
         logger.warning("⚠️  Token refresh already in progress, skipping duplicate attempt")
         return False
     try:
-        return _do_refresh_fortnox_token()
+        return _do_refresh_fortnox_token(reason=reason)
     finally:
         _refresh_lock.release()
 
 
-def _do_refresh_fortnox_token():
-    """Inner refresh logic, called only when lock is held."""
+def _save_rotated_tokens(
+    new_access_token,
+    new_refresh_token,
+    data,
+    *,
+    t0,
+    request_ms,
+    client_secret,
+    via_fallback=False,
+):
+    """
+    Persist a freshly rotated pair, then update the in-memory client.
+
+    The save is timed separately: Fortnox has already invalidated the old
+    refresh token at this point, so this window is the one that can lose the
+    grant. A failed write is a CRITICAL event, not a warning.
+    """
     global fortnox_client, current_access_token
 
-    logger.info("Refreshing Fortnox access token...")
+    save_started = time.monotonic()
+    saved = token_manager.save_tokens(new_access_token, new_refresh_token)
+    save_ms = (time.monotonic() - save_started) * 1000.0
+    if not saved:
+        # One immediate retry: this is the write that must not fail.
+        logger.warning("⚠️  Saving rotated tokens failed - retrying once")
+        save_started = time.monotonic()
+        saved = token_manager.save_tokens(new_access_token, new_refresh_token)
+        save_ms += (time.monotonic() - save_started) * 1000.0
+    total_ms = (time.monotonic() - t0) * 1000.0
+
+    if not saved:
+        logger.critical(
+            f"🔴 CRITICAL: Fortnox rotated the refresh token but saving it "
+            f"failed ({int(save_ms)} ms). The grant is lost if this process "
+            f"stops before a later save succeeds."
+        )
+        _post_admin_alert(
+            "⚠️ *Fortnox rotated the refresh token, but we could not save it.*\n"
+            f"The storage write failed ({int(save_ms)} ms). If the bot restarts "
+            "before a later save succeeds, the grant is lost and manual "
+            "re-authorization is required (see `docs/RAILWAY_DEPLOYMENT.md` -> "
+            "Restoring tokens)."
+        )
+        return False
+
+    token_manager.mark_rotation_done()
+
+    # Update in-memory token and rebuild the client with the new token.
+    current_access_token = new_access_token
+    fortnox_client = FortnoxClient(
+        access_token=current_access_token,
+        client_secret=client_secret
+    )
+
+    # Initialize price lists (find HoReCa and load cache)
+    try:
+        fortnox_client.initialize_price_lists()
+    except Exception as e:
+        logger.warning(f"⚠️  Could not initialize price lists: {e}")
+        logger.warning("Bot will use SalesPrice as fallback for kegs")
+
+    health_state.mark_token_refresh(
+        request_ms=request_ms,
+        save_ms=save_ms,
+        total_ms=total_ms,
+    )
+
+    logger.info(
+        refresh_metrics.success_line(
+            request_ms, total_ms, save_ms, REFRESH_TIMEOUT_SECONDS
+        )
+    )
+    if refresh_metrics.is_slow(total_ms, REFRESH_TIMEOUT_SECONDS):
+        logger.warning(
+            refresh_metrics.slow_line(total_ms, REFRESH_TIMEOUT_SECONDS)
+        )
+    if refresh_metrics.is_slow_save(save_ms):
+        logger.warning(
+            refresh_metrics.slow_save_line(save_ms, token_manager.storage_type)
+        )
+
+    logger.info(
+        "✅ Access token refreshed successfully%s",
+        " (via fallback)" if via_fallback else "",
+    )
+    logger.info(f"   Token tail: ...{new_access_token[-4:]}")
+    logger.info(f"   Expires in: {data.get('expires_in', 3600)} seconds")
+    return True
+
+
+def _do_refresh_fortnox_token(reason="scheduled"):
+    """Inner refresh logic, called only when lock is held."""
+    logger.info(f"Refreshing Fortnox access token... ({reason})")
     
     # Get refresh token from token manager (persistent storage)
     refresh_token = token_manager.get_refresh_token()
@@ -137,12 +238,24 @@ def _do_refresh_fortnox_token():
         refresh_token = env_refresh_token
         token_source = "environment"
     
+    # Record the intent BEFORE Fortnox rotates anything. If this write fails
+    # we must not rotate: a lost rotation would otherwise be silent until the
+    # next refresh answers invalid_grant (ticket 019).
+    if not token_manager.mark_rotation_pending(refresh_token, reason=reason):
+        logger.error(
+            "❌ Could not record token-rotation intent in storage - refusing "
+            "to call Fortnox. Retrying shortly; the current access token is "
+            "still valid."
+        )
+        return False
+
     # Create Basic Auth credentials
     credentials = f"{client_id}:{client_secret}"
     encoded_credentials = base64.b64encode(credentials.encode()).decode()
     
     try:
         # Make token refresh request
+        t0 = time.monotonic()
         response = requests.post(
             "https://apps.fortnox.se/oauth-v1/token",
             data={
@@ -153,8 +266,9 @@ def _do_refresh_fortnox_token():
                 "Content-Type": "application/x-www-form-urlencoded",
                 "Authorization": f"Basic {encoded_credentials}"
             },
-            timeout=45
+            timeout=REFRESH_TIMEOUT_SECONDS
         )
+        request_ms = (time.monotonic() - t0) * 1000.0
         
         # Check response
         if response.status_code == 200:
@@ -166,47 +280,37 @@ def _do_refresh_fortnox_token():
                 logger.error("No access token in response")
                 return False
             
-            # CRITICAL: Save the new refresh token if Fortnox issued one
-            # This is the fix for the "invalid_grant" error - tokens must be persisted
-            if new_refresh_token:
-                if new_refresh_token != refresh_token:
-                    logger.info("🔄 Fortnox issued a new refresh token (rotation)")
-                token_manager.save_tokens(new_access_token, new_refresh_token)
-            else:
-                # No new refresh token, just update access token
-                token_manager.save_tokens(new_access_token, refresh_token)
-            
-            # Update in-memory access token
-            current_access_token = new_access_token
-            
-            # Reinitialize Fortnox client with new token
-            fortnox_client = FortnoxClient(
-                access_token=current_access_token,
-                client_secret=client_secret
+            # CRITICAL: persist the new pair. Fortnox has already rotated the
+            # refresh token server-side at this point.
+            if new_refresh_token and new_refresh_token != refresh_token:
+                logger.info("🔄 Fortnox issued a new refresh token (rotation)")
+
+            return _save_rotated_tokens(
+                new_access_token,
+                new_refresh_token or refresh_token,
+                data,
+                t0=t0,
+                request_ms=request_ms,
+                client_secret=client_secret,
             )
-            
-            # Initialize price lists (find HoReCa and load cache)
-            try:
-                fortnox_client.initialize_price_lists()
-            except Exception as e:
-                logger.warning(f"⚠️  Could not initialize price lists: {e}")
-                logger.warning("Bot will use SalesPrice as fallback for kegs")
-                # Don't fail startup - we can still function without price list
-            
-            logger.info("✅ Access token refreshed successfully")
-            logger.info(f"   Token tail: ...{new_access_token[-4:]}")
-            logger.info(f"   Expires in: {data.get('expires_in', 3600)} seconds")
-            health_state.mark_token_refresh()
-            
-            return True
         else:
             # Check if this is an expired token error and we have a fallback
             if response.status_code == 400 and env_refresh_token and token_source == "file":
                 response_data = response.json() if response.text else {}
                 if response_data.get("error") == "invalid_grant":
                     logger.warning("⚠️  Token from file is expired, trying environment variable fallback...")
+                    if not token_manager.mark_rotation_pending(
+                        env_refresh_token, reason=f"{reason} (env fallback)"
+                    ):
+                        logger.error(
+                            "❌ Could not record rotation intent for the env "
+                            "fallback - refusing to call Fortnox"
+                        )
+                        return False
+
                     # Retry with environment variable token
                     try:
+                        fallback_t0 = time.monotonic()
                         fallback_response = requests.post(
                             "https://apps.fortnox.se/oauth-v1/token",
                             data={
@@ -217,8 +321,11 @@ def _do_refresh_fortnox_token():
                                 "Content-Type": "application/x-www-form-urlencoded",
                                 "Authorization": f"Basic {encoded_credentials}"
                             },
-                            timeout=45
+                            timeout=REFRESH_TIMEOUT_SECONDS
                         )
+                        fallback_request_ms = (
+                            time.monotonic() - fallback_t0
+                        ) * 1000.0
                         
                         if fallback_response.status_code == 200:
                             logger.info("✅ Successfully refreshed using environment variable fallback")
@@ -231,34 +338,15 @@ def _do_refresh_fortnox_token():
                                 return False
                             
                             # Save tokens to storage for future use
-                            if new_refresh_token:
-                                token_manager.save_tokens(new_access_token, new_refresh_token)
-                                logger.info("💾 Saved refreshed tokens to storage")
-                            else:
-                                token_manager.save_tokens(new_access_token, env_refresh_token)
-                            
-                            # Update in-memory token
-                            current_access_token = new_access_token
-                            
-                            # Reinitialize Fortnox client
-                            fortnox_client = FortnoxClient(
-                                access_token=current_access_token,
-                                client_secret=client_secret
+                            return _save_rotated_tokens(
+                                new_access_token,
+                                new_refresh_token or env_refresh_token,
+                                data,
+                                t0=fallback_t0,
+                                request_ms=fallback_request_ms,
+                                client_secret=client_secret,
+                                via_fallback=True,
                             )
-                            
-                            # Initialize price lists
-                            try:
-                                fortnox_client.initialize_price_lists()
-                            except Exception as e:
-                                logger.warning(f"⚠️  Could not initialize price lists: {e}")
-                                logger.warning("Bot will use SalesPrice as fallback for kegs")
-                            
-                            logger.info("✅ Access token refreshed successfully (via fallback)")
-                            logger.info(f"   Token tail: ...{new_access_token[-4:]}")
-                            logger.info(f"   Expires in: {data.get('expires_in', 3600)} seconds")
-                            health_state.mark_token_refresh()
-                            
-                            return True
                         else:
                             logger.error(f"❌ Fallback also failed: HTTP {fallback_response.status_code}")
                             logger.error(f"   Response: {fallback_response.text}")
@@ -273,11 +361,11 @@ def _do_refresh_fortnox_token():
             
     except requests.exceptions.Timeout as e:
         logger.critical(
-            "🔴 CRITICAL: Timeout while refreshing Fortnox token (%s). "
-            "A token rotation desync may have occurred: Fortnox may have "
-            "invalidated the old refresh token and issued a new one that "
-            "we never received. Automatic retries may fail with "
-            "invalid_grant and lock us out.", e
+            f"🔴 CRITICAL: Timeout while refreshing Fortnox token after "
+            f"{REFRESH_TIMEOUT_SECONDS:g}s ({e}). A token rotation desync may "
+            f"have occurred: Fortnox may have invalidated the old refresh "
+            f"token and issued a new one that we never received. Automatic "
+            f"retries may fail with invalid_grant and lock us out."
         )
         try:
             admin_channel = os.environ.get("SLACK_ADMIN_CHANNEL_ID")
@@ -519,6 +607,9 @@ def handle_fat_command(ack, command, respond):
         message = format_kegs_message(kegs, show_all=False)
         respond(message)
         
+    except FortnoxTimeoutError as e:
+        logger.warning(f"Fortnox timeout on fat command: {e}")
+        respond(_fortnox_timeout_reply(e))
     except FortnoxRateLimitError as e:
         logger.warning(f"Rate limit hit on fat command: {e}")
         respond("⚠️ **Fortnox API rate limit exceeded**\n\nWe've hit the maximum number of API requests. Please wait a few minutes and try again.")
@@ -550,6 +641,9 @@ def handle_fat_detaljerat_command(ack, command, respond):
         message = format_kegs_message(kegs, show_all=True)
         respond(message)
         
+    except FortnoxTimeoutError as e:
+        logger.warning(f"Fortnox timeout on fat-detaljerat command: {e}")
+        respond(_fortnox_timeout_reply(e))
     except FortnoxRateLimitError as e:
         logger.warning(f"Rate limit hit on fat-detaljerat command: {e}")
         respond("⚠️ **Fortnox API rate limit exceeded**\n\nWe've hit the maximum number of API requests. Please wait a few minutes and try again.")
@@ -581,6 +675,9 @@ def handle_burk_command(ack, command, respond):
         message = format_cans_message(cans, show_all=False)
         respond(message)
         
+    except FortnoxTimeoutError as e:
+        logger.warning(f"Fortnox timeout on burk command: {e}")
+        respond(_fortnox_timeout_reply(e))
     except FortnoxRateLimitError as e:
         logger.warning(f"Rate limit hit on burk command: {e}")
         respond("⚠️ **Fortnox API rate limit exceeded**\n\nWe've hit the maximum number of API requests. Please wait a few minutes and try again.")
@@ -612,6 +709,9 @@ def handle_burk_detaljerat_command(ack, command, respond):
         message = format_cans_message(cans, show_all=True)
         respond(message)
         
+    except FortnoxTimeoutError as e:
+        logger.warning(f"Fortnox timeout on burk-detaljerat command: {e}")
+        respond(_fortnox_timeout_reply(e))
     except FortnoxRateLimitError as e:
         logger.warning(f"Rate limit hit on burk-detaljerat command: {e}")
         respond("⚠️ **Fortnox API rate limit exceeded**\n\nWe've hit the maximum number of API requests. Please wait a few minutes and try again.")
@@ -748,6 +848,15 @@ def _post_admin_alert(text: str) -> None:
                 "and never works.",
                 admin_channel,
             )
+
+
+def _fortnox_timeout_reply(error):
+    """Swedish, actionable reply for a bounded Fortnox timeout."""
+    return (
+        "⏱️ **Fortnox svarade inte i tid**\n\n"
+        f"Förfrågan avbröts efter {error.read_timeout:g} s. "
+        "Försök igen om en stund."
+    )
 
 
 def _fortnox_client_ready():
@@ -967,8 +1076,40 @@ if __name__ == "__main__":
         else:
             # Refresh Fortnox token at startup (production only)
             logger.info("Initializing Fortnox connection...")
+
+            # A pending rotation marker older than the refresh budget means a
+            # previous attempt may have died between Fortnox rotating the
+            # token and our persisting it. The startup refresh below is the
+            # arbiter: if it succeeds the grant is fine and the marker is
+            # cleared; if it fails the alert can name the loss (ticket 019).
+            stale_marker = token_manager.get_stale_rotation_marker(
+                REFRESH_TIMEOUT_SECONDS
+            )
+            if stale_marker:
+                logger.critical(
+                    "🔴 A token rotation was left pending at %s on %s (%s) - "
+                    "the previous attempt may have lost the grant.",
+                    stale_marker.get("started_at"),
+                    stale_marker.get("host"),
+                    stale_marker.get("detail"),
+                )
+                _post_admin_alert(
+                    "⚠️ *A Fortnox token rotation did not complete.*\n"
+                    f"Marker: pending since {stale_marker.get('started_at')} on "
+                    f"`{stale_marker.get('host')}` ({stale_marker.get('detail')}).\n"
+                    "The bot is checking the grant now; if this refresh fails, "
+                    "manual re-authorization is required."
+                )
+
+            startup_result = {"value": None}
+
+            def _startup_refresh():
+                result = refresh_fortnox_token(reason="startup")
+                startup_result["value"] = result
+                return result
+
             startup_refresh_ok = attempt_startup_refresh(
-                refresh_fortnox_token,
+                _startup_refresh,
                 token_dead=_TOKEN_DEAD,
                 alert=lambda: _post_admin_alert(
                     "⚠️ *Fortnox token refresh failed at startup.*\n"
@@ -976,6 +1117,14 @@ if __name__ == "__main__":
                     "it will exit and Railway will restart the container. "
                     "If this repeats, the stored grant needs re-authorization "
                     "(see `docs/RAILWAY_DEPLOYMENT.md` -> Restoring tokens)."
+                    + (
+                        "\n\n🔁 *Rotation loss confirmed:* the marker shows a "
+                        f"rotation pending since {stale_marker.get('started_at')} "
+                        f"on `{stale_marker.get('host')}`, and the grant is now "
+                        "rejected."
+                        if stale_marker and startup_result["value"] is _TOKEN_DEAD
+                        else ""
+                    )
                 ),
                 sleep=time.sleep,
                 log=logger,

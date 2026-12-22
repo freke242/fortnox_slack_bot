@@ -9,7 +9,10 @@ Storage Strategy:
 """
 import os
 import json
+import hashlib
 import logging
+import socket
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Dict
 from contextlib import contextmanager
@@ -56,6 +59,30 @@ def get_db_connection():
         conn.close()
 
 
+def marker_is_stale(marker, *, timeout_seconds, now=None):
+    """
+    True when a rotation marker says "pending" and is older than the budget.
+
+    An in-flight refresh started seconds ago is normal; one that outlived the
+    HTTP budget means the process may have died between Fortnox rotating the
+    token and our writing it. ``now`` is injectable for tests.
+    """
+    if not marker or marker.get("state") != "pending":
+        return False
+    started = marker.get("started_at")
+    if started is None:
+        return False
+    if isinstance(started, str):
+        try:
+            started = datetime.fromisoformat(started.replace("Z", "+00:00"))
+        except ValueError:
+            return False
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    now = now or datetime.now(timezone.utc)
+    return (now - started).total_seconds() > float(timeout_seconds)
+
+
 class TokenManager:
     """
     Manages Fortnox OAuth tokens with support for both database and file storage
@@ -74,10 +101,12 @@ class TokenManager:
     - File: Uses threading.Lock for file operations
     """
     
-    def __init__(self):
+    def __init__(self, connection_factory=None):
         self.file_lock = threading.Lock()
         self.storage_type = "database" if USE_DATABASE else "file"
         self.readonly = TOKEN_STORAGE_READONLY
+        # Injectable for tests; production always uses get_db_connection.
+        self._db = connection_factory or get_db_connection
         
         storage_mode = "read-only" if self.readonly else "read/write"
         logger.info(f"TokenManager initialized: {self.storage_type} storage ({storage_mode})")
@@ -101,7 +130,7 @@ class TokenManager:
             return
 
         try:
-            with get_db_connection() as conn:
+            with self._db() as conn:
                 with conn.cursor() as cur:
                     # Create table with single-row constraint
                     cur.execute("""
@@ -116,6 +145,17 @@ class TokenManager:
                         
                         CREATE INDEX IF NOT EXISTS idx_tokens_updated 
                         ON fortnox_tokens(updated_at DESC);
+
+                        CREATE TABLE IF NOT EXISTS fortnox_token_rotation (
+                            id INTEGER PRIMARY KEY DEFAULT 1,
+                            state TEXT NOT NULL,
+                            started_at TIMESTAMPTZ NOT NULL,
+                            finished_at TIMESTAMPTZ,
+                            old_token_sha256 TEXT,
+                            host TEXT,
+                            detail TEXT,
+                            CONSTRAINT single_rotation_row CHECK (id = 1)
+                        );
                     """)
             logger.info("✅ Database table initialized successfully")
         except Exception as e:
@@ -176,7 +216,7 @@ class TokenManager:
     def _read_from_db(self) -> Optional[Dict[str, str]]:
         """Read tokens from PostgreSQL database"""
         try:
-            with get_db_connection() as conn:
+            with self._db() as conn:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
                     cur.execute("""
                         SELECT access_token, refresh_token, updated_at
@@ -250,7 +290,7 @@ class TokenManager:
     def _write_to_db(self, access_token: str, refresh_token: str) -> bool:
         """Write tokens to PostgreSQL database"""
         try:
-            with get_db_connection() as conn:
+            with self._db() as conn:
                 with conn.cursor() as cur:
                     cur.execute("""
                         INSERT INTO fortnox_tokens (id, access_token, refresh_token)
@@ -296,6 +336,119 @@ class TokenManager:
                 logger.error(f"Failed to write tokens to file: {e}")
                 return False
     
+    # ------------------------------------------------------------------
+    # Rotation marker (ticket 019)
+    #
+    # Fortnox rotates the refresh token server-side when a refresh succeeds.
+    # If this process dies (or the write fails) before the pair is persisted,
+    # the grant is lost and the next refresh answers invalid_grant - up to 50
+    # minutes later, with no record of what happened. Writing "pending" before
+    # the call turns that into an immediate, timestamped report on the next
+    # start. It never recovers the token; the v2.0.0 token pool is what makes
+    # recovery cheap.
+    # ------------------------------------------------------------------
+
+    def _marker_storage_enabled(self):
+        """Markers live in Postgres; file mode and read-only mode skip them."""
+        return not self.readonly and self.storage_type == "database"
+
+    def mark_rotation_pending(self, refresh_token, reason="scheduled") -> bool:
+        """
+        Record that a rotation is about to start. Fail closed.
+
+        Returns False when the marker cannot be written, in which case the
+        caller must not call Fortnox: a lost rotation would otherwise be
+        silent. Never raises.
+        """
+        if not self._marker_storage_enabled():
+            if self.readonly:
+                logger.debug("Rotation marker skipped in read-only mode")
+            return True
+
+        token_hash = None
+        if refresh_token:
+            token_hash = hashlib.sha256(refresh_token.encode()).hexdigest()[:12]
+        host = os.environ.get("RAILWAY_SERVICE_NAME") or socket.gethostname()
+
+        try:
+            with self._db() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("""
+                        INSERT INTO fortnox_token_rotation
+                            (id, state, started_at, finished_at,
+                             old_token_sha256, host, detail)
+                        VALUES (1, 'pending', CURRENT_TIMESTAMP, NULL, %s, %s, %s)
+                        ON CONFLICT (id) DO UPDATE SET
+                            state = 'pending',
+                            started_at = CURRENT_TIMESTAMP,
+                            finished_at = NULL,
+                            old_token_sha256 = EXCLUDED.old_token_sha256,
+                            host = EXCLUDED.host,
+                            detail = EXCLUDED.detail
+                    """, (token_hash, host, reason))
+            logger.info(f"📝 Rotation marker pending ({reason})")
+            return True
+        except Exception as e:
+            logger.error(f"Failed to write rotation marker: {e}")
+            return False
+
+    def mark_rotation_done(self) -> bool:
+        """Clear the marker after the rotated pair is persisted. Never raises."""
+        if not self._marker_storage_enabled():
+            return True
+        try:
+            with self._db() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("""
+                        UPDATE fortnox_token_rotation
+                        SET state = 'done', finished_at = CURRENT_TIMESTAMP
+                        WHERE id = 1 AND state = 'pending'
+                    """)
+            logger.info("✅ Rotation marker cleared (tokens persisted)")
+            return True
+        except Exception as e:
+            logger.error(f"Failed to clear rotation marker: {e}")
+            return False
+
+    def get_rotation_marker(self) -> Optional[Dict]:
+        """Return the single marker row, or None. Never raises."""
+        if self.storage_type != "database":
+            return None
+        columns = (
+            "state", "started_at", "finished_at",
+            "old_token_sha256", "host", "detail",
+        )
+        try:
+            with self._db() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("""
+                        SELECT state, started_at, finished_at,
+                               old_token_sha256, host, detail
+                        FROM fortnox_token_rotation
+                        WHERE id = 1
+                    """)
+                    row = cur.fetchone()
+            if not row:
+                return None
+            if isinstance(row, dict):
+                return dict(row)
+            return dict(zip(columns, row))
+        except Exception as e:
+            logger.warning(f"Could not read rotation marker: {e}")
+            return None
+
+    def get_stale_rotation_marker(self, timeout_seconds) -> Optional[Dict]:
+        """
+        Return the marker only when a previous rotation may have been lost.
+
+        That is: state ``pending`` and started longer ago than the refresh
+        timeout. A marker from an in-flight attempt seconds old is normal.
+        """
+        marker = self.get_rotation_marker()
+        if marker and marker_is_stale(marker, timeout_seconds=timeout_seconds):
+            return marker
+        return None
+
     def initialize_from_env(self) -> bool:
         """
         Initialize token storage from environment variables if it doesn't exist

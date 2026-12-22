@@ -2,11 +2,17 @@
 Fortnox API Client
 Handles all communication with the Fortnox API
 """
+import os
 import requests
 from typing import Dict, List, Optional
 import logging
 
 logger = logging.getLogger(__name__)
+
+# Connect fast, allow a generous read: a stalled TCP handshake should never
+# consume the whole budget, but a page of articles may legitimately be slow.
+DEFAULT_CONNECT_TIMEOUT = 5.0
+DEFAULT_READ_TIMEOUT = 20.0
 
 
 class FortnoxRateLimitError(Exception):
@@ -14,12 +20,49 @@ class FortnoxRateLimitError(Exception):
     pass
 
 
+class FortnoxTimeoutError(RuntimeError):
+    """Raised when Fortnox does not answer within the configured budget."""
+
+    def __init__(self, endpoint, connect_timeout, read_timeout):
+        self.endpoint = endpoint
+        self.connect_timeout = connect_timeout
+        self.read_timeout = read_timeout
+        super().__init__(
+            f"Fortnox did not answer within {read_timeout:g}s "
+            f"(connect {connect_timeout:g}s) for {endpoint}"
+        )
+
+
+def _env_timeout(name, default):
+    """Read a positive float from the environment, falling back safely."""
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        logger.warning(f"Invalid {name}={raw!r} - using {default:g}s")
+        return default
+    if value <= 0:
+        logger.warning(f"Invalid {name}={raw!r} - using {default:g}s")
+        return default
+    return value
+
+
+def timeout_from_env():
+    """(connect, read) timeout pair for Fortnox data requests."""
+    return (
+        _env_timeout("FORTNOX_HTTP_CONNECT_TIMEOUT", DEFAULT_CONNECT_TIMEOUT),
+        _env_timeout("FORTNOX_HTTP_TIMEOUT", DEFAULT_READ_TIMEOUT),
+    )
+
+
 class FortnoxClient:
     """Client for interacting with the Fortnox API"""
     
     BASE_URL = "https://api.fortnox.se/3"
     
-    def __init__(self, access_token: str, client_secret: str):
+    def __init__(self, access_token: str, client_secret: str, timeout=None):
         """
         Initialize the Fortnox API client
         
@@ -29,6 +72,10 @@ class FortnoxClient:
         Args:
             access_token: Fortnox API access token (obtained via OAuth with service account)
             client_secret: Fortnox API client secret (from Developer Portal)
+            timeout: optional (connect, read) timeout in seconds; defaults to
+                ``FORTNOX_HTTP_CONNECT_TIMEOUT`` / ``FORTNOX_HTTP_TIMEOUT``
+                (5s / 20s). Every data request uses it, so a hung Fortnox can
+                never block a Bolt handler thread indefinitely.
         
         Note:
             For service accounts, obtain the access token by:
@@ -38,6 +85,7 @@ class FortnoxClient:
         """
         self.access_token = access_token
         self.client_secret = client_secret
+        self.timeout = timeout if timeout is not None else timeout_from_env()
         self.horeca_pricelist_code = None  # Will be set by initialize_price_lists()
         self.horeca_prices_cache = {}  # In-memory cache: {article_number: price}
         self.session = requests.Session()
@@ -146,17 +194,30 @@ class FortnoxClient:
             Response data as dictionary
             
         Raises:
+            FortnoxTimeoutError: If Fortnox does not answer within the budget
+            FortnoxRateLimitError: If the API rate limit is exceeded
             requests.exceptions.RequestException: If the request fails
         """
         url = f"{self.BASE_URL}/{endpoint}"
+        connect_timeout, read_timeout = self.timeout
         
         try:
-            response = self.session.request(
-                method=method,
-                url=url,
-                params=params,
-                json=data
-            )
+            try:
+                response = self.session.request(
+                    method=method,
+                    url=url,
+                    params=params,
+                    json=data,
+                    timeout=self.timeout
+                )
+            except requests.exceptions.Timeout as e:
+                logger.warning(
+                    f"⚠️  Fortnox timeout after {read_timeout:g}s "
+                    f"(connect {connect_timeout:g}s) on {method} {endpoint}"
+                )
+                raise FortnoxTimeoutError(
+                    endpoint, connect_timeout, read_timeout
+                ) from e
             
             # Check for rate limiting before raising for status
             if response.status_code == 429:
