@@ -1,6 +1,6 @@
 # 012 — Reload the access token from storage in read-only mode
 
-**Status:** In progress
+**Status:** Done
 **Priority:** P1
 **Branch:** `stability_fixes`
 **Files:** `src/bot.py`, `src/fortnox_client.py`, `tests/unit/` (optional)
@@ -99,3 +99,18 @@ refreshing it or writing anything:
 - Optional extra confirmation: run `/fat` in beerium-staging at the end of the
   soak — it exercises the full command path against live Fortnox data and is
   safe in read-only mode (401 → reload from storage only).
+- `/fat` run manually in beerium-staging on 2026-12-22 at 09:31:52 UTC
+  (container started 09:28:15):
+
+  ```
+  09:31:52  Fat command received from user fredrik
+  09:31:53  ✅ Tokens read from database (updated: 2026-12-22 08:43:16)
+  09:31:53  Fetching beer kegs in stock
+  09:31:55  Retrieved 676 total articles
+  09:31:55  Found 31 beer kegs in stock
+  ```
+
+  Full read path against live Fortnox data, no `Tokens written`, no token
+  endpoint call, no rotation, no errors. Together with the 08:20 reload (token
+  changed mid-run and was picked up on the TTL) both halves of the mechanism
+  are demonstrated on real infrastructure.
