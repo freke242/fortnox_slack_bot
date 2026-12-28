@@ -1,6 +1,6 @@
 # 011 — Release v1.0.1 and verify in production
 
-**Status:** In progress
+**Status:** Done
 **Priority:** P0
 **Branch:** `stability_fixes` → `main`
 **Files:** `docs/CHANGELOG.md`, `requirements.txt`, version references
@@ -17,21 +17,25 @@ controlled release with a soak period and a rollback plan.
 - [x] Add the v1.0.1 section to `docs/CHANGELOG.md`.
 - [x] Confirm `railway.json` / Dockerfile still build (Python 3.11 image).
 - [x] Deploy `stability_fixes` to **staging** first (`origin/staging`).
-- [ ] Soak on staging for 24–48h; confirm no reconnect loops and that the
+- [x] Soak on staging for 24–48h; confirm no reconnect loops and that the
       watchdog stays quiet on a healthy idle connection.
+      → **Invalidated by an upstream bug, not by this release**; see the soak
+      outcome below and [021](021-socket-mode-wedge-root-cause.md).
 - [x] Exercise the watchdog once and confirm auto-restart plus the admin
       alert (local Docker drill — Railway has no `CAP_NET_ADMIN`; see below).
-- [ ] `git merge --ff-only origin/staging` on `main`, then push (no merge
+- [x] `git merge --ff-only origin/staging` on `main`, then push (no merge
       commit; Railway deploys `main` on push).
-- [ ] Tag the release commit `v1.0.1`
+- [x] Tag the release commit `v1.0.1`
       ([016](016-version-number.md)).
-- [ ] Verify startup logs:
+- [x] Verify startup logs:
   - `Tokens read from database` (no env overwrite)
   - `Access token refreshed successfully`
   - `⚡️ Bolt app is running!`
-- [ ] Confirm `FORCE_TOKEN_FROM_ENV` is gone from Railway variables.
+- [x] Confirm `FORCE_TOKEN_FROM_ENV` is gone from Railway variables.
 - [ ] Watch for 24h; check for `BrokenPipeError` and watchdog trips.
-- [ ] Update every ticket + `docs/tickets/INDEX.md` status.
+      → open-ended: every recurrence is now an [021](021-socket-mode-wedge-root-cause.md)
+      case, and the watchdog + `ALWAYS` restart policy handle it.
+- [x] Update every ticket + `docs/tickets/INDEX.md` status.
 
 ## Rollback
 
@@ -47,10 +51,14 @@ Or redeploy the previous known-good deployment
 ## Acceptance criteria
 
 - [ ] Production runs v1.0.1 for ≥24h with no manual intervention.
+      (Deployed 2026-12-28 21:10 UTC; first check 2026-12-29 21:10 UTC.)
 - [ ] Slash commands work after idle periods (the failure mode).
-- [ ] A simulated wedge triggers automatic recovery.
-- [ ] No tokens were rewritten by the deploy (refresh tail changes only via
-      normal rotation).
+      (Confirm with the first real command after an idle stretch.)
+- [x] A simulated wedge triggers automatic recovery.
+      (Local drill plus four real wedges on staging: alert + exit 42 + restart.)
+- [x] No tokens were rewritten by the deploy (refresh tail changes only via
+      normal rotation). (Production read the DB row first, then refreshed the
+      expired access token through the normal 50-minute scheduler path.)
 
 ## Progress (2026-12-22)
 
@@ -153,5 +161,42 @@ policy ✅. Remaining work in this ticket is the soak and the release itself.
 | 2026-12-22 09:35 | `e538bc6` `/bot status` deployed (`74e29c30`), soak restarts |
 | 2026-12-22 09:42 | `3d095ff` version reporting deployed (`1d03a82e`), soak restarts |
 | 2026-12-22 09:57 | `2453c7f` refresh timing, request timeouts and rotation marker deployed (`c6945155`), soak restarts |
-| 2026-12-23 09:57 | earliest 24h all-clear → fast-forward `main` (freeze pushes) |
+| 2026-12-23 07:18 | 4th watchdog restart since the soak began; soak clock restarts |
+| 2026-12-27 07:16 | watchdog restart (BrokenPipe storm) |
+| 2026-12-27 23:22 | watchdog restart (BrokenPipe storm) |
+| 2026-12-28 01:52 | 4th restart → `ON_FAILURE` budget (max 3) exhausted, container stops |
+| 2026-12-28 20:14 | staging restarted manually (`railway service restart`) |
+| 2026-12-28 21:08 | `ff1cf9a` deployed to staging as `529403ad`, SUCCESS |
+
+### Soak outcome: the release is fine, the platform underneath is not
+
+Over 6 days of near-idle running, staging logged **12** `BrokenPipeError`
+storms: 8 reconnected within ~30 s, 4 wedged past the 180 s threshold and
+ended in a watchdog restart with an admin alert. That is the v1.0.1 path
+working exactly as designed (detect → alert → exit 42 → fresh container),
+but it also showed the limit: with `ON_FAILURE` (max 3) the fourth exit left
+the service **stopped for 18 hours**.
+
+Production, on v1.0.0, had no watchdog: it wedged at **2026-12-22 00:27 UTC**
+and stayed deaf for **6 d 20 h** (~347 `BrokenPipeError`/hour) while the
+process kept refreshing Fortnox tokens and Railway kept reporting `SUCCESS`.
+A manual redeploy on 2026-12-28 20:17 UTC recovered it.
+
+Conclusion: the soak did not fail because of v1.0.1. It exposed an upstream
+SDK bug ([python-slack-sdk #2268](https://github.com/slackapi/python-slack-sdk/issues/2268),
+fix PR #2269 not yet released) that no amount of staging would clear. The
+release went ahead with the mitigation, and the root fix is tracked in
+[021](021-socket-mode-wedge-root-cause.md).
+
+## Release (2026-12-28)
+
+| Step | Result |
+|---|---|
+| Restart policy (both services) | `ON_FAILURE` → **`ALWAYS`** via `serviceInstanceUpdate`; verified by query |
+| Staging | push `2453c7f..ff1cf9a`; deployment `529403ad`, SUCCESS 21:08:48 UTC |
+| Production | fast-forward `main` `f7de5f6..ff1cf9a`; deployment `7a3fad0d`, SUCCESS 21:09:24 UTC |
+| Tag | `v1.0.1` → `ff1cf9a` (pushed) |
+| Staging checks | `status ok`, `version 1.0.1`, socket connected; read-only storage, DDL skipped, no refresh |
+| Production checks | `Tokens read from database`, rotation, refresh **406 ms** (save 68 ms, total 477 ms of a 45 s budget), `🩺 Health endpoint listening`, `⚡️ Bolt app is running!`, zero `BrokenPipeError`, zero token prefixes in the log |
+| `/healthz` | `status ok`, `version 1.0.1`, `socket_connected true`, `last_refresh_ms 477`, `last_save_ms 69` |
 

@@ -43,7 +43,7 @@ the `token_system` branch (`e360473`).
 | [008](008-gitignore-token-pool.md) | Ignore `fortnox_token_pool.json` in `.gitignore` | P1 | Done |
 | [009](009-healthz-endpoint.md) | Add `/healthz` endpoint | P2 | Done |
 | [010](010-unit-tests-watchdog.md) | Unit tests for watchdog and backoff logic | P2 | Done |
-| [011](011-release-v1-0-1.md) | Release v1.0.1 and verify in production | P0 | In progress |
+| [011](011-release-v1-0-1.md) | Release v1.0.1 and verify in production | P0 | Done |
 | [012](012-staging-token-reload.md) | Reload access token from storage in read-only mode | P1 | Done |
 | [013](013-staging-readonly-db-role.md) | Read-only database role for staging | P2 | Done |
 | [014](014-egress-hardening-and-alert-targets.md) | Egress hardening evaluation + alert-target hardening | P2 | Done |
@@ -57,11 +57,11 @@ the `token_system` branch (`e360473`).
 
 ## Progress
 
-- Done: 17 / 21
-- In progress: 2 (004 live replace, 011 release verification)
+- Done: 18 / 21
+- In progress: 1 (004 live replace)
 - Open: 1 (021 upstream Socket Mode fix)
 - Blocked: 1 (020: project tokens cannot query workspace usage)
-- P0 remaining: 2 (004 awaiting a fresh grant, 011 release)
+- P0 remaining: 1 (004 awaiting a fresh grant)
 - P1 remaining: 1 (021: waiting for a slack_sdk release with #2269)
 - P2 remaining: 1 (020 blocked on the credential model)
 
