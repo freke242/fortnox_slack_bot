@@ -193,6 +193,7 @@ release went ahead with the mitigation, and the root fix is tracked in
 | Step | Result |
 |---|---|
 | Restart policy (both services) | `ON_FAILURE` → **`ALWAYS`** via `serviceInstanceUpdate`; verified by query |
+| Healthcheck (both services) | `HTTP /healthz` (503 while the socket is down); verified by query |
 | Staging | push `2453c7f..ff1cf9a`; deployment `529403ad`, SUCCESS 21:08:48 UTC |
 | Production | fast-forward `main` `f7de5f6..ff1cf9a`; deployment `7a3fad0d`, SUCCESS 21:09:24 UTC |
 | Tag | `v1.0.1` → `ff1cf9a` (pushed) |

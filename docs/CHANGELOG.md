@@ -52,6 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with max 3 restarts on staging and 10 on production). A watchdog exit
   always gets a fresh container instead of leaving the service stopped, as
   happened on 2026-12-28 when staging had used up its 3 restarts.
+- Railway healthcheck is now the HTTP check `/healthz` on both services, so a
+  wedged (deaf but alive) process also fails the platform's own check.
 - `slack-bolt` 1.18.1 → 1.31.2, `slack_sdk` 3.36.0 → 3.52.0 (upstream Socket
   Mode reconnect fixes).
 - `psycopg2-binary` 2.9.9 → 2.9.11 (wheel support on newer Python).

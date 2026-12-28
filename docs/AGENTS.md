@@ -220,6 +220,13 @@ To change, use the `serviceInstanceUpdate` mutation with
 `{"restartPolicyType":"ALWAYS"}`; the enum values are `ALWAYS`, `ON_FAILURE`,
 `NEVER`.
 
+Both services also use the HTTP healthcheck `/healthz` (`healthcheckType`
+`HTTP`, default timeout). `/healthz` answers **200 only while the socket is
+connected and 503 while it is down**, so a deaf-but-alive process is visible
+to the platform even before the 180 s watchdog fires. `healthcheckPort` is
+only accepted for TCP checks — do not set it for HTTP; Railway uses the
+service's own port.
+
 ---
 
 ## 🔑 Key Implementation Details
@@ -451,7 +458,8 @@ Notes:
   retries at 30s/60s/120s, no retry on `invalid_grant`, then exit non-zero
   instead of sleeping an hour.
 - **`/healthz`** (`src/health.py`): JSON status on `$PORT`; 200 connected,
-  503 degraded. Point Railway's healthcheck at it.
+  503 degraded. Railway's healthcheck uses it on both services (see
+  "Restart policy must be `ALWAYS`").
 - **Read-only token reload** (`src/token_reload.py`): staging re-reads the
   access token from storage on a 60s TTL and once after a 401. Never
   refreshes or writes.

@@ -113,8 +113,10 @@ service (retry budget exhausted) nothing is left to send a message, so
 production was silent for 6 d 20 h with no notification. Options, in order of
 cost:
 
-1. Railway healthcheck on `/healthz` (returns 503 when the socket is down)
+1. ✅ Railway healthcheck on `/healthz` (returns 503 when the socket is down)
    — catches a deaf-but-alive process, not a stopped container.
+   **Done 2026-12-28**: both services now use `healthcheckType: HTTP`,
+   `healthcheckPath: /healthz`, restart policy `ALWAYS`.
 2. An external dead-man's switch (a scheduled GitHub Action or an uptime
    service hitting `/healthz`). Requires a public domain or a tunnel; the
    service currently has none.
@@ -131,5 +133,5 @@ configured yet.
 - [ ] Regression test fails on 3.53.0 and passes with the fix.
 - [ ] Staging survives ≥ 72 h with no `BrokenPipeError` storm.
 - [ ] Production runs the fixed SDK; watch the first 24 h of rotations.
-- [ ] Railway healthcheck path set to `/healthz`.
+- [x] Railway healthcheck path set to `/healthz` (2026-12-28).
 - [ ] This ticket and [011](011-release-v1-0-1.md) updated with the outcome.
