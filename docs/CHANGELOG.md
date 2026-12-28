@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.0.1] - 2026-12-22
+## [1.0.1] - 2026-12-28
 
 ### Added
 - Socket Mode watchdog (`src/socket_watchdog.py`): exits the process after
@@ -48,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   silent `invalid_grant` up to 50 minutes later.
 
 ### Changed
+- Railway restart policy is now `ALWAYS` for both services (was `ON_FAILURE`
+  with max 3 restarts on staging and 10 on production). A watchdog exit
+  always gets a fresh container instead of leaving the service stopped, as
+  happened on 2026-12-28 when staging had used up its 3 restarts.
 - `slack-bolt` 1.18.1 → 1.31.2, `slack_sdk` 3.36.0 → 3.52.0 (upstream Socket
   Mode reconnect fixes).
 - `psycopg2-binary` 2.9.9 → 2.9.11 (wheel support on newer Python).

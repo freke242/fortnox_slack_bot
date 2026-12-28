@@ -3,13 +3,19 @@
 Fixes for the **current** bot version, based on the 2026-12-21 outage.
 Branch: `stability_fixes` (off `main` @ `f7de5f6`).
 
-**Incident summary:** production and staging both wedged in a Slack Socket
-Mode reconnect loop (`BrokenPipeError`, ~56 attempts in 10 minutes). The
-builtin `SocketModeClient` reuses the receive thread across reconnects and
-its OpenSSL state stays broken until the process restarts
-([bolt-python #1669](https://github.com/slackapi/bolt-python/issues/1669)).
-The bot was silent for ~10 minutes until a manual redeploy. This was **not**
-a Fortnox token failure.
+**Incident summary:** both services wedge in a Slack Socket Mode reconnect
+loop (`BrokenPipeError` on every new session, ~10 s apart). The builtin
+`SocketModeClient` keeps a broken OpenSSL error queue on the long-lived
+receive thread, so the process stays alive but deaf until it restarts
+([python-slack-sdk #2268](https://github.com/slackapi/python-slack-sdk/issues/2268)
+/ [bolt-python #1669](https://github.com/slackapi/bolt-python/issues/1669)).
+On 2026-12-21 production was silent ~10 minutes until a manual redeploy. The
+2026-12-22 → 12-28 follow-up showed this is not a one-off: 12 storms in six
+days on staging (4 needed a watchdog restart) and production wedged for
+6 d 20 h from 2026-12-22 00:27 until a redeploy on 2026-12-28. This was
+**not** a Fortnox token failure. The root fix is
+[021](021-socket-mode-wedge-root-cause.md); the watchdog and the `ALWAYS`
+restart policy are the interim mitigation.
 
 The full v2.0.0 token-pool work is **not** part of this effort; it lives on
 the `token_system` branch (`e360473`).
@@ -47,15 +53,16 @@ the `token_system` branch (`e360473`).
 | [018](018-fortnox-request-timeouts.md) | Explicit timeouts on Fortnox API requests | P1 | Done |
 | [019](019-crash-safe-rotation-marker.md) | Crash-safe rotation marker (v2-lite) | P2 | Done |
 | [020](020-railway-usage-in-status.md) | Railway usage in `/bot status` | P2 | Blocked |
+| [021](021-socket-mode-wedge-root-cause.md) | Socket Mode wedge: fix the root cause upstream | P1 | Open |
 
 ## Progress
 
-- Done: 17 / 20
-- In progress: 2 (004 live replace, 011 soak/release)
-- Open: 0
+- Done: 17 / 21
+- In progress: 2 (004 live replace, 011 release verification)
+- Open: 1 (021 upstream Socket Mode fix)
 - Blocked: 1 (020: project tokens cannot query workspace usage)
-- P0 remaining: 2 (004 awaiting a fresh grant, 011 soak + release)
-- P1 remaining: 0
+- P0 remaining: 2 (004 awaiting a fresh grant, 011 release)
+- P1 remaining: 1 (021: waiting for a slack_sdk release with #2269)
 - P2 remaining: 1 (020 blocked on the credential model)
 
 ## How to update a ticket

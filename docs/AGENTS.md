@@ -200,6 +200,26 @@ sudo rm -f /var/lib/systemd/coredump/core.railway.*.zst
 sudo coredumpctl vacuum --no-pager
 ```
 
+#### Restart policy must be `ALWAYS`
+
+Both services are set to `restartPolicyType: ALWAYS`. The socket watchdog
+deliberately exits **42** after 180 s without a session, so the platform must
+always restart the container. With `ON_FAILURE` the retry budget is finite
+(staging max 3, production max 10) and the service is simply **left stopped**
+once it is used up — which is how staging ended up down for 18 h on
+2026-12-28.
+
+To check (read-only):
+
+```bash
+railway api 'query($id: String!){ project(id:$id){ environments { edges { node { name serviceInstances { edges { node { serviceId restartPolicyType restartPolicyMaxRetries } } } } } } } }' \
+  --var 'id="a3ea3c9c-358e-45f5-bed0-dab2adf5e666"' > /tmp/policy.json
+```
+
+To change, use the `serviceInstanceUpdate` mutation with
+`{"restartPolicyType":"ALWAYS"}`; the enum values are `ALWAYS`, `ON_FAILURE`,
+`NEVER`.
+
 ---
 
 ## 🔑 Key Implementation Details
@@ -331,7 +351,30 @@ reconnect loops, redeploy/restart the service.
 3. Reinstall if needed: `./venv/bin/pip install -r requirements.txt`
 
 ### Bot not responding in Slack
-**Solution**:
+
+**First check for a Socket Mode wedge**, not the tokens. The SDK can stay
+"connected" in its own logs while every new session dies immediately:
+
+```
+Starting to receive messages from a new connection (session id: …)
+on_error invoked (… error: BrokenPipeError, message: [Errno 32] Broken pipe)
+… every 10 s
+```
+
+- `railway logs --service production --since 1h --filter "@level:error" > /tmp/log`
+  then inspect the file: a steady ~347 lines/hour means a wedge, not a blip.
+- `/healthz` (`railway ssh`, `python -c` + `urllib`) shows
+  `"socket_connected": false` in that state.
+- Fix for now: `railway service restart --service production --yes`
+  (or `railway redeploy` if the CLI reports "Problem processing request").
+  The process must be replaced; in-process reconnects will not recover.
+- Root cause and the permanent fix: [tickets/021](tickets/021-socket-mode-wedge-root-cause.md).
+- v1.0.1+ trips the watchdog (exit 42) and DMs the admin after 180 s, so a
+  wedge should also produce an alert. No alert + no container = the restart
+  policy is not `ALWAYS`; see "Restart policy must be `ALWAYS`" above.
+
+Otherwise:
+
 1. Check bot is running: `./venv/bin/python -m src.bot`
 2. Verify Socket Mode is enabled in Slack App settings
 3. Check `.env` file has all required tokens
