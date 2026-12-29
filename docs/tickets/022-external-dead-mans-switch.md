@@ -21,6 +21,13 @@ The admin alert in the second case arrived **before** the restart failed, so
 it did not describe the actual outage. Nothing outside Railway watches the
 service.
 
+Railway itself does not retry a start that fails on the volume handover: the
+deployment is marked `CRASHED` and stopped, and the retry policy applies to
+container crashes, not to failed starts. Railway documents that only one
+deployment can be mounted to a volume at a time, so a slow or stuck handover
+is a known transient — a redeploy of the same commit normally works, which is
+exactly what fixed the 05:54 recovery.
+
 ## Proposal
 
 A scheduled GitHub Actions workflow that checks the production service and
@@ -34,17 +41,26 @@ schedule: '*/30 * * * *'   # best effort, GitHub may delay under load
 Logic:
 
 1. `railway service status --service production --environment production --json`
-   (CLI v5.x) → read `status` and `stopped`.
+   (CLI v5.x) → read `status`, `stopped`, `deploymentId`.
 2. If `stopped == true` **or** `status` is `CRASHED`/`FAILED`, run
    `railway redeploy --service production --yes`.
-3. If the redeploy fails, fail the job so GitHub's failure notification
+3. Also redeploy when the latest deployment has been `BUILDING`/`DEPLOYING`
+   for more than ~15 minutes with no running instance — a hung volume attach
+   shows as a deployment stuck mid-start, not as `CRASHED` (Railway support
+   threads describe deploys hanging at "Creating containers").
+4. If the redeploy fails, fail the job so GitHub's failure notification
    reaches the operator.
-4. Print the previous status and the new deployment id; keep the output
+5. Print the previous status and the new deployment id; keep the output
    short enough for the run summary.
 
 A "SUCCESS but deaf" container is **not** detectable this way (no public
 domain for `/healthz`); [023](023-watchdog-in-process-reexec.md) and the
 in-container watchdog cover that case.
+
+A larger `healthcheckTimeout` does **not** help a failed start: the default
+is already 300 s, and the 2026-12-29 replacement never reached the entrypoint
+(no `ENTRYPOINT` banner), so no healthcheck was ever served. The volume
+handover has no configurable timeout.
 
 ## Credential
 

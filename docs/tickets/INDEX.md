@@ -56,16 +56,17 @@ the `token_system` branch (`e360473`).
 | [021](021-socket-mode-wedge-root-cause.md) | Socket Mode wedge: fix the root cause upstream | P1 | Open |
 | [022](022-external-dead-mans-switch.md) | External dead-man's switch (scheduled GitHub Action) | P2 | Open |
 | [023](023-watchdog-in-process-reexec.md) | Watchdog restarts the process in place (v1.0.2) | P1 | Done |
+| [024](024-consider-dropping-data-volume.md) | Consider dropping the `/data` volume | P2 | Open |
 
 ## Progress
 
-- Done: 19 / 23
+- Done: 19 / 24
 - In progress: 1 (004 live replace)
-- Open: 2 (021 upstream Socket Mode fix, 022 external dead-man's switch)
+- Open: 3 (021 upstream Socket Mode fix, 022 external dead-man's switch, 024 volume decision)
 - Blocked: 1 (020: project tokens cannot query workspace usage)
 - P0 remaining: 1 (004 awaiting a fresh grant)
 - P1 remaining: 1 (021: waiting for a slack_sdk release with #2269)
-- P2 remaining: 2 (020 credential model, 022 second net)
+- P2 remaining: 3 (020 credential model, 022 second net, 024 volume)
 
 ## How to update a ticket
 
