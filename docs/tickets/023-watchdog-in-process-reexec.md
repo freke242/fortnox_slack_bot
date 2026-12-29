@@ -73,6 +73,14 @@ Files: `src/process_restart.py` (new, no Slack imports), `src/bot.py`
 - Production: watch the first wedge; `uptime_seconds` resets, no
   `Mounting volume` line, no deployment status change.
 
+## Follow-ups (split out 2026-12-29)
+
+- [025](025-deploy-safe-shutdown.md): `execv` instead of `execvp`, a re-exec
+  budget that falls back to exit 42, and closing the health server before
+  exec.
+- [026](026-websocket-client-adapter.md): remove the need for restarts by
+  switching to the `websocket_client` adapter.
+
 ## Release (2026-12-29)
 
 | Step | Result |

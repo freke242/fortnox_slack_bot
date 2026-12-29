@@ -6,6 +6,9 @@
 **Related:** [022](022-external-dead-mans-switch.md) (retry a failed start),
 [021](021-socket-mode-wedge-root-cause.md) (wedge),
 [023](023-watchdog-in-process-reexec.md) (re-exec, no container restart)
+**Depends on:** [027](027-single-writer-token-rotation.md) — the volume is
+what currently makes token rotation single-writer; removing it without the
+advisory lock creates a double-spend window during deploys.
 
 ## Idea
 
@@ -56,6 +59,11 @@ only about deploys and any future manual restart.
 
 ## Costs and risks
 
+0. **Rotation concurrency (blocking).** Railway starts the new deployment
+   while the old one still runs; with the volume gone, two processes can run
+   the refresh scheduler during that window. Single-use Fortnox refresh tokens
+   make that unsafe. [027](027-single-writer-token-rotation.md) must land
+   first.
 1. **No file fallback.** If the Postgres row disappears, recovery needs a
    fresh OAuth grant ([004](004-one-shot-token-bootstrap.md)) or an env seed.
    Today the volume file is a second copy. That copy is itself only as fresh

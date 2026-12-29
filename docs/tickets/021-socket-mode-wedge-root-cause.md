@@ -79,7 +79,42 @@ Released versions checked on 2026-12-28: `slack_sdk` 3.53.0 (2026-12-18) is
 the latest on PyPI and its `socket_mode/builtin/` is byte-identical to
 3.52.0 for the relevant files, i.e. **the fix is not released yet**.
 
-## Eventual fix (when unblocked)
+## Two-tier plan
+
+We do not wait for the PyPI release. **Plan A** replaces the client;
+**Plan B** is a fallback if the drill exposes a problem with it.
+
+### Plan A — switch to the `websocket_client` adapter (preferred)
+
+[026](026-websocket-client-adapter.md): `slack_bolt` already ships a
+first-party adapter on `slack_sdk.socket_mode.websocket_client`, which starts
+a **fresh thread per session** (verified in the installed 3.52.0 source) —
+the same property PR #2269 brings to `builtin`. One dependency
+(`websocket-client>=1.9.2,<2` on Python ≥ 3.10) and a one-line import change,
+both from PyPI.
+
+### Plan B — version-guarded local patch (only if Plan A fails)
+
+Keep `builtin` and patch the OpenSSL error queue locally, applied only when
+`slack_sdk.__version__ == "3.52.0"` **and** the expected internals exist.
+On any other version: log CRITICAL ("patch skipped — remove the module") and
+run unpatched. Deliberately **not** an `assert`: a version bump must not turn
+into a crash loop. Unit test the guard with a bumped version.
+
+Rejected: pinning PR #2269's `git+https://…@sha` in `requirements.txt`. It
+pulls `git` into the build, bypasses wheels, breaks hash pinning, and couples
+every deploy to GitHub availability.
+
+### Drill matrix (both plans)
+
+| Case | Expected |
+|---|---|
+| Brief cut | watchdog trips → re-exec → second app start, one entrypoint banner |
+| Sustained cut > 60 s | watchdog quiet at 180 s; client reconnects on its own after restore; exactly one new session, no duplicates |
+| `SIGTERM` | clean exit inside the drain window; no SIGKILL wait |
+| `exit` fallback | exit code 42 unchanged |
+
+## Eventual fix (when a release exists)
 
 1. Check PyPI for a release published after 2026-12-21 and diff its
    `slack_sdk/socket_mode/builtin/client.py` against 3.53.0 for the fresh
