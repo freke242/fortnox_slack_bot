@@ -5,4 +5,4 @@ the same commit that becomes a release, then tag that commit ``vX.Y.Z`` so the
 version reported by ``/bot status`` and ``/healthz`` matches a git tag.
 """
 
-__version__ = "1.0.2"
+__version__ = "1.0.3"

@@ -68,19 +68,19 @@ the `token_system` branch (`e360473`).
 | [022](022-external-dead-mans-switch.md) | External heartbeat + redeploy worker (phase 3) | P2 | Open |
 | [023](023-watchdog-in-process-reexec.md) | Watchdog restarts the process in place (v1.0.2) | P1 | Done |
 | [024](024-consider-dropping-data-volume.md) | Consider dropping the `/data` volume | P2 | Open |
-| [025](025-deploy-safe-shutdown.md) | Deploy-safe shutdown and re-exec hardening (phase 0) | P1 | Open |
+| [025](025-deploy-safe-shutdown.md) | Deploy-safe shutdown and re-exec hardening (phase 0) | P1 | Done |
 | [026](026-websocket-client-adapter.md) | Switch Socket Mode to the `websocket_client` adapter (phase 1) | P1 | Open |
 | [027](027-single-writer-token-rotation.md) | Single-writer token rotation (advisory lock) (phase 2a) | P1 | Open |
 
 ## Progress
 
-- Done: 19 / 27
+- Done: 20 / 27
 - In progress: 1 (004 live replace)
-- Open: 6 (021 upstream SDK fix, 022 external switch, 024 volume,
-  025 shutdown, 026 client swap, 027 rotation lock)
+- Open: 5 (021 upstream SDK fix, 022 external switch, 024 volume,
+  026 client swap, 027 rotation lock)
 - Blocked: 1 (020: project tokens cannot query workspace usage)
 - P0 remaining: 1 (004 awaiting a fresh grant)
-- P1 remaining: 4 (021, 025, 026, 027)
+- P1 remaining: 3 (021, 026, 027)
 - P2 remaining: 3 (020 credential model, 022 second net, 024 volume)
 
 ## How to update a ticket

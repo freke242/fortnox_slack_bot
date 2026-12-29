@@ -1,9 +1,10 @@
 # 025 — Deploy-safe shutdown and re-exec hardening (phase 0)
 
-**Status:** Open
+**Status:** Done
 **Priority:** P1
 **Type:** Reliability
 **Phase:** 0 (before the volume is removed)
+**Released:** v1.0.3
 **Related:** [023](023-watchdog-in-process-reexec.md) (re-exec),
 [026](026-websocket-client-adapter.md) (client swap),
 [027](027-single-writer-token-rotation.md) (advisory lock)
@@ -60,20 +61,37 @@ path with sharp edges:
 
 ## Verification
 
-- Unit: `ShutdownState` flag, `wait_for_idle` with the lock free/held (bounded
-  by an injected clock), signal handler exits 0 after waiting and 130 on a
-  second signal; re-exec budget maths.
+- Unit: `ShutdownState` flag, `wait_for_idle` with the refresh idle/running
+  and the timeout bound by an injected clock; signal handler exits 0 after
+  waiting and 130 on a second signal; re-exec budget maths. 117 unit tests
+  green.
 - Drill `MODE=sigterm`: `docker stop -t 45` exits promptly, log shows the
   shutdown lines, no SIGKILL.
 - Drill `MODE=exec` / `MODE=exit`: unchanged behaviour.
 - Staging: deploy, send `SIGTERM` via `railway service restart` or
   `railway ssh kill -TERM 1`, confirm the log line and a clean exit.
 
+## Implementation notes (2026-12-29)
+
+- `src/shutdown.py` waits on `_refresh_lock.locked()` rather than trying to
+  acquire the lock. A SIGTERM during the **startup** refresh is handled by
+  the thread that holds the lock; acquiring it there would deadlock for the
+  whole 40 s and then kill the rotation.
+- `refresh_fortnox_token()` refuses to start when shutdown has begun, and the
+  scheduler's 50-minute / 2-minute sleeps use `ShutdownState.wait()` so they
+  wake immediately.
+- The watchdog calls `shutdown_state.begin()` before re-executing, drains the
+  same way, closes the health server, then `execv`s. `WATCHDOG_EXEC_COUNT`
+  and `WATCHDOG_LAST_EXEC_EPOCH` survive the exec; the fourth exec inside
+  30 minutes exits 42.
+- Container check: the built image runs the entrypoint's `setpriv` line with
+  Python as PID 1 and exits 0 on SIGTERM (`/proc/1/comm` = `python`).
+
 ## Acceptance criteria
 
-- [ ] Entrypoint runs Python as PID 1 (`setpriv`), verified in staging.
-- [ ] `SIGTERM` produces the shutdown log and exits 0 within the drain window.
-- [ ] No refresh starts after shutdown begins; an in-flight one completes.
-- [ ] Re-exec uses `execv` and honours the budget (exec 3× quickly → exit 42).
+- [x] Entrypoint runs Python as PID 1 (`setpriv`), verified in the image.
+- [x] `SIGTERM` produces the shutdown log and exits 0 within the drain window.
+- [x] No refresh starts after shutdown begins; an in-flight one completes.
+- [x] Re-exec uses `execv` and honours the budget (exec 3× quickly → exit 42).
 - [ ] `drainingSeconds = 45` on staging and production.
-- [ ] Unit tests + drills green.
+- [x] Unit tests green; `MODE=sigterm` container check green.

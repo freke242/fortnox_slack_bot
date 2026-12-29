@@ -37,10 +37,21 @@
 #   exec            watchdog re-executes the process in place (v1.0.2+);
 #                   asserts one entrypoint banner, a second app start and the
 #                   container still running.
+#   sigterm         deploy-safe shutdown: asserts Python is PID 1 (setpriv
+#                   entrypoint), `docker stop` exits 0 well inside the 45s
+#                   drain window, and the shutdown log line is present.
+#                   Needs no live Slack session.
+#   recover         sustained traffic cut (default 90s, below the 180s
+#                   watchdog threshold), then restore: asserts the client
+#                   reconnects on its own, the watchdog does NOT fire, and
+#                   exactly one receive session is left running. Needs live
+#                   Socket Mode credentials in the env file.
 #
 # Usage:
 #   DRILL_ENV_FILE=/tmp/drill.env ./scripts/drill_watchdog.sh
 #   MODE=exec THRESHOLD=30 DRILL_ENV_FILE=/tmp/drill.env ./scripts/drill_watchdog.sh
+#   MODE=sigterm DRILL_ENV_FILE=/tmp/drill.env ./scripts/drill_watchdog.sh
+#   MODE=recover RECOVER_SECONDS=90 DRILL_ENV_FILE=/tmp/drill.env ./scripts/drill_watchdog.sh
 #
 # Exit code: 0 when the expected watchdog action was observed, 1 otherwise.
 #
@@ -53,10 +64,11 @@ LOG=${LOG:-/tmp/opencode/drill_container.log}
 HEALTH_PORT=${HEALTH_PORT:-3000}
 MODE=${MODE:-exit}
 THRESHOLD=${THRESHOLD:-180}
+RECOVER_SECONDS=${RECOVER_SECONDS:-90}
 
 case "$MODE" in
-    exec|exit) ;;
-    *) echo "❌ MODE must be exec or exit (got $MODE)" >&2; exit 2 ;;
+    exec|exit|sigterm|recover) ;;
+    *) echo "❌ MODE must be exec, exit, sigterm or recover (got $MODE)" >&2; exit 2 ;;
 esac
 
 if [ ! -r "$DRILL_ENV_FILE" ]; then
@@ -95,14 +107,55 @@ docker run -d --name "$NAME" \
     -p "127.0.0.1:${HEALTH_PORT}:${HEALTH_PORT}" \
     "$IMAGE" >/dev/null
 
-echo "== wait for Bolt =="
+echo "== wait for the bot to start =="
 for _ in $(seq 1 60); do
     if docker logs "$NAME" 2>&1 | grep -q "Bolt app is running"; then
         break
     fi
+    STATUS=$(curl -s -o /dev/null -w '%{http_code}' \
+        "http://127.0.0.1:${HEALTH_PORT}/healthz" 2>/dev/null || true)
+    case "$STATUS" in
+        200|503) break ;;
+    esac
     sleep 2
 done
 docker logs "$NAME" 2>&1 | tail -4
+
+if [ "$MODE" = "sigterm" ]; then
+    echo "== SIGTERM drill =="
+    PID1_COMM=$(docker exec "$NAME" cat /proc/1/comm 2>/dev/null | tr -d '\r\n')
+    echo "PID 1 command: ${PID1_COMM:-<unknown>}"
+
+    STARTED=$(date +%s)
+    docker stop -t 45 "$NAME" >/dev/null
+    DURATION=$(( $(date +%s) - STARTED ))
+
+    docker logs "$NAME" > "$LOG" 2>&1 || true
+    EXIT_CODE=$(docker inspect -f '{{.State.ExitCode}}' "$NAME")
+    echo "== exit=$EXIT_CODE stop_seconds=$DURATION pid1=${PID1_COMM:-<unknown>} =="
+    grep -E "SIGTERM received|exiting cleanly|still in flight" "$LOG" || true
+
+    FAILED=0
+    case "$PID1_COMM" in
+        python*) ;;
+        *) echo "❌ PID 1 is not python - the entrypoint did not use setpriv" >&2; FAILED=1 ;;
+    esac
+    if [ "$EXIT_CODE" != "0" ]; then
+        echo "❌ expected exit 0, got $EXIT_CODE (SIGKILL would be 137)" >&2
+        FAILED=1
+    fi
+    if [ "$DURATION" -gt 20 ]; then
+        echo "❌ docker stop took ${DURATION}s - the drain did not exit promptly" >&2
+        FAILED=1
+    fi
+    if ! grep -q "SIGTERM received" "$LOG"; then
+        echo "❌ no SIGTERM shutdown log line" >&2
+        FAILED=1
+    fi
+    [ "$FAILED" = "0" ] && echo "✅ SIGTERM drill passed"
+    [ "$FAILED" = "0" ] || exit 1
+    exit 0
+fi
 
 echo "== iptables (drill container only; not in the image) =="
 docker exec "$NAME" sh -c "apt-get update -qq && apt-get install -y -qq iptables >/dev/null 2>&1"
@@ -147,7 +200,16 @@ done
 for ip in $API_IPS; do
     docker exec "$NAME" iptables -A OUTPUT -p tcp -d "$ip" --dport 443 -j ACCEPT
 done
-docker exec "$NAME" iptables -A OUTPUT -p tcp --dport 443 -j DROP
+# A sustained cut must actually reset the session so the client has to
+# reconnect (a blackhole can leave the half-open socket "connected" without
+# exercising reconnect at all).
+if [ "$MODE" = "recover" ]; then
+    CUT_ACTION="REJECT --reject-with tcp-reset"
+else
+    CUT_ACTION="DROP"
+fi
+# shellcheck disable=SC2086
+docker exec "$NAME" iptables -A OUTPUT -p tcp --dport 443 -j $CUT_ACTION
 
 # Block IPv6 as well, otherwise a happy-eyeballs reconnect can slip past the
 # IPv4 rules and the drill result becomes timing dependent.
@@ -155,10 +217,75 @@ if docker exec "$NAME" sh -c 'command -v ip6tables' >/dev/null 2>&1; then
     for ip in $API_IPS6; do
         docker exec "$NAME" ip6tables -A OUTPUT -p tcp -d "$ip" --dport 443 -j ACCEPT
     done
-    docker exec "$NAME" ip6tables -A OUTPUT -p tcp --dport 443 -j DROP
+    # shellcheck disable=SC2086
+    docker exec "$NAME" ip6tables -A OUTPUT -p tcp --dport 443 -j $CUT_ACTION
     docker exec "$NAME" ip6tables -S OUTPUT
 else
     echo "ip6tables unavailable - IPv6 Slack traffic would not be blocked"
+fi
+
+if [ "$MODE" = "recover" ]; then
+    echo "== sustained cut for ${RECOVER_SECONDS}s (watchdog threshold ${THRESHOLD}s) =="
+    sleep "$RECOVER_SECONDS"
+
+    docker logs "$NAME" > "$LOG" 2>&1 || true
+    LINES_BEFORE=$(wc -l < "$LOG")
+
+    echo "== restore traffic =="
+    docker exec "$NAME" iptables -F OUTPUT || true
+    docker exec "$NAME" ip6tables -F OUTPUT 2>/dev/null || true
+
+    RESTORED=0
+    for _ in $(seq 1 60); do
+        STATUS=$(curl -s -o /dev/null -w '%{http_code}' \
+            "http://127.0.0.1:${HEALTH_PORT}/healthz" 2>/dev/null || true)
+        if [ "$STATUS" = "200" ]; then
+            RESTORED=1
+            break
+        fi
+        sleep 2
+    done
+
+    docker logs "$NAME" > "$LOG" 2>&1 || true
+    echo "== relevant log lines =="
+    grep -E "session|Reconnect|reconnect|watchdog|down|restored|Failed" "$LOG" | tail -25 || true
+    echo "full log: $LOG"
+
+    FAILED=0
+    if [ "$RESTORED" != "1" ]; then
+        echo "❌ /healthz did not recover to 200" >&2
+        FAILED=1
+    fi
+    if grep -q "Restarting for a fresh Socket Mode client" "$LOG"; then
+        echo "❌ the watchdog fired during a ${RECOVER_SECONDS}s cut (threshold ${THRESHOLD}s)" >&2
+        FAILED=1
+    fi
+    if [ "$(docker inspect -f '{{.State.Running}}' "$NAME")" != "true" ]; then
+        echo "❌ the container is not running after the cut" >&2
+        FAILED=1
+    fi
+
+    # Check only the log after the restore: during the cut each failed
+    # reconnect attempt starts a session of its own.
+    if ! python3 - "$LOG" "$LINES_BEFORE" <<'PY'
+import pathlib
+import sys
+
+path, start = sys.argv[1], int(sys.argv[2])
+lines = pathlib.Path(path).read_text(errors="replace").splitlines()[start:]
+starts = sum("Starting to receive messages from a new connection" in l for l in lines)
+stops = sum("Stopped receiving messages from a connection" in l for l in lines)
+print(f"== after restore: new_sessions={starts} stopped={stops} ==")
+sys.exit(0 if starts >= 1 and starts - stops <= 1 else 1)
+PY
+    then
+        echo "❌ expected exactly one live receive session after the restore" >&2
+        FAILED=1
+    fi
+
+    [ "$FAILED" = "0" ] && echo "✅ sustained-cut recovery drill passed"
+    [ "$FAILED" = "0" ] || exit 1
+    exit 0
 fi
 
 echo "== wait for the watchdog action (max 7 min) =="

@@ -65,8 +65,9 @@ All Python dependencies are installed in the virtual environment. If you need to
 ```
 
 Covers the socket watchdog, reconnect backoff, startup refresh retries,
-health endpoint and read-only token reloader. These must stay fast (<1s) and
-must not import Slack or Fortnox clients.
+health endpoint, read-only token reloader, deploy-safe shutdown and the
+watchdog re-exec budget. These must stay fast (<1s) and must not import Slack
+or Fortnox clients.
 
 ### Watchdog drill (local Docker only)
 
@@ -74,17 +75,26 @@ Railway containers have no `CAP_NET_ADMIN`, so the fault must be injected
 locally:
 
 ```bash
-# env file: real staging Slack tokens, dummy FORTNOX_* values,
+# env file: staging Slack tokens, dummy FORTNOX_* values,
 # TOKEN_STORAGE_READONLY=true, no DATABASE_URL; chmod 600, delete afterwards
 # exec mode (v1.0.2+): MODE=exec THRESHOLD=30 asserts a re-exec with no
 # container restart; the default MODE=exit asserts exit code 42
 DRILL_ENV_FILE=/tmp/drill.env ./scripts/drill_watchdog.sh
+
+# deploy-safe shutdown: Python is PID 1, `docker stop -t 45` exits 0 quickly
+# and logs the SIGTERM drain. Works with stale Slack tokens (never connects).
+MODE=sigterm DRILL_ENV_FILE=/tmp/drill.env ./scripts/drill_watchdog.sh
+
+# sustained cut (90s, below the 180s watchdog): traffic is rejected with
+# TCP resets, then restored; the client must reconnect on its own and leave
+# exactly one receive session. Needs live Socket Mode credentials.
+MODE=recover DRILL_ENV_FILE=/tmp/drill.env ./scripts/drill_watchdog.sh
 ```
 
 The script runs the production image with `--cap-add=NET_ADMIN`, allows
-`api.slack.com` so the admin alert can still be sent, drops the rest of
-`:443`, and expects the process to exit **42** after 180s. It never touches
-the database or the Fortnox API.
+`api.slack.com` so the admin alert can still be sent, cuts the rest of
+`:443`, and expects the selected mode's outcome. It never touches the
+database or the Fortnox API.
 
 ### Test Fortnox API Connection
 To test the Fortnox API integration:
@@ -117,6 +127,7 @@ fortnox_slack_bot/
 │   ├── token_manager.py       # Token persistence handler
 │   ├── socket_watchdog.py     # Restarts the process when Socket Mode wedges
 │   ├── process_restart.py     # In-place re-exec (fresh OpenSSL/socket state)
+│   ├── shutdown.py            # SIGTERM drain-on-deploy handler
 │   ├── reconnect_backoff.py   # Exponential backoff for handler restarts
 │   ├── startup_refresh.py     # Bounded retries for startup token refresh
 │   ├── token_reload.py        # Read-only token reload (staging)
@@ -210,7 +221,8 @@ Both services are set to `restartPolicyType: ALWAYS`.
 Since v1.0.2 the watchdog normally **re-executes the process in place**
 (`WATCHDOG_RESTART_MODE=exec`, the default), so no container restart is
 involved. `ALWAYS` is still required for the fallback path: with
-`WATCHDOG_RESTART_MODE=exit` (or if `execvp` fails) the process exits **42**
+`WATCHDOG_RESTART_MODE=exit` (or if `execv` fails or the re-exec budget is
+exhausted) the process exits **42**
 and the platform must start a fresh container. With `ON_FAILURE` the retry
 budget is finite (staging max 3, production max 10) and the service is left
 stopped once it is used up — how staging was down for 18 h on 2026-12-28.
@@ -235,6 +247,36 @@ connected and 503 while it is down**, so a deaf-but-alive process is visible
 to the platform even before the 180 s watchdog fires. `healthcheckPort` is
 only accepted for TCP checks — do not set it for HTTP; Railway uses the
 service's own port.
+
+#### Deploy-safe shutdown (drain 45 s)
+
+Since v1.0.3 the entrypoint drops privileges with `setpriv`, so **Python is
+PID 1** and receives `SIGTERM` directly. Previously PID 1 was `su`, which does
+not forward the signal, so a deploy could kill a Fortnox rotation after
+Fortnox had rotated the refresh token but before it was saved.
+
+`src/shutdown.py` installs the `SIGTERM` handler before startup:
+
+- sets the shutdown flag (no new refresh may start),
+- waits up to **40 s** for the in-flight refresh (`_refresh_lock.locked()`),
+- exits with `os._exit(0)`; a second signal exits **130** immediately.
+
+Both services set `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` to **45** (the
+platform default is 0, which would SIGKILL before the handler can act). Set
+it with `serviceInstanceUpdate`:
+
+```graphql
+mutation($env: String!, $serviceId: String!, $input: ServiceInstanceUpdateInput!) {
+  serviceInstanceUpdate(environmentId: $env, serviceId: $serviceId, input: $input)
+}
+# input: { "drainingSeconds": 45 }
+```
+
+The watchdog re-exec is budgeted in the environment: **3 execs per 30
+minutes** (`WATCHDOG_EXEC_COUNT` / `WATCHDOG_LAST_EXEC_EPOCH`). Beyond that
+the process logs CRITICAL and exits **42**, so a silent exec loop becomes a
+visible crash. The health server is closed before `execv` so the new image
+can rebind `$PORT`.
 
 ---
 
@@ -456,6 +498,17 @@ Notes:
 ---
 
 ## 🚀 Recent Changes
+
+### 2026-12-29: v1.0.3 deploy-safe shutdown (ticket 025)
+- **`setpriv` entrypoint**: Python is PID 1, so `SIGTERM` reaches it during
+  a deploy (with `su` it never did).
+- **`src/shutdown.py`**: SIGTERM sets the shutdown flag, stops new refreshes,
+  waits up to 40 s for an in-flight rotation, then exits 0 (second signal:
+  130). `RAILWAY_DEPLOYMENT_DRAINING_SECONDS=45` on both services.
+- **Re-exec hardening** (`src/process_restart.py`): `execv` with an absolute
+  interpreter path, a 3-per-30-minutes budget that falls back to exit 42, and
+  the health server is closed before the exec.
+- **Drill**: new `MODE=sigterm` (no live Slack session needed).
 
 ### 2026-12-22: v1.0.1 hardening (tickets 005–019)
 - **Reconnect backoff** (`src/reconnect_backoff.py`): 5s → 60s with ±20%

@@ -33,7 +33,17 @@ if [ "$(id -u)" = "0" ]; then
     echo "========================================"
     echo "🔒 ENTRYPOINT: Dropping to non-root user (botuser)..."
     echo "========================================"
-    # Use su to switch to botuser and run the app
+    cd /app
+
+    # setpriv execs, so Python becomes PID 1 and receives SIGTERM directly.
+    # With `su`, PID 1 stayed `su`, which does not forward SIGTERM, so the
+    # drain-on-deploy handler in src/shutdown.py never ran (ticket 025).
+    if command -v setpriv > /dev/null 2>&1; then
+        exec setpriv --reuid=botuser --regid=botuser --init-groups \
+            python -m src.bot
+    fi
+
+    echo "⚠️  ENTRYPOINT: setpriv unavailable - falling back to su (SIGTERM will not reach Python)"
     exec su -s /bin/sh botuser -c "cd /app && exec python -m src.bot"
 else
     echo "ENTRYPOINT: Already running as non-root user"

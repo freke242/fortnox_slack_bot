@@ -1,4 +1,4 @@
-"""Unit tests for the in-process watchdog restart (ticket 023)."""
+"""Unit tests for the in-process watchdog restart (tickets 023 and 025)."""
 import os
 import sys
 import tempfile
@@ -59,7 +59,36 @@ class ProcessArgvTests(unittest.TestCase):
         )
 
 
+class NormalizedArgvTests(unittest.TestCase):
+    def test_bare_interpreter_is_replaced_with_an_absolute_path(self):
+        self.assertEqual(
+            pr.normalized_argv(
+                ["python", "-m", "src.bot"],
+                executable="/usr/local/bin/python3",
+            ),
+            ["/usr/local/bin/python3", "-m", "src.bot"],
+        )
+
+    def test_absolute_interpreter_is_kept(self):
+        self.assertEqual(
+            pr.normalized_argv(["/usr/bin/python3", "-m", "src.bot"]),
+            ["/usr/bin/python3", "-m", "src.bot"],
+        )
+
+    def test_empty_argv_becomes_the_interpreter(self):
+        self.assertEqual(
+            pr.normalized_argv([], executable="/x/python"), ["/x/python"]
+        )
+
+
 class RestartProcessTests(unittest.TestCase):
+    def _restart(self, **kwargs):
+        kwargs.setdefault("environ", {})
+        kwargs.setdefault("now", 1000)
+        kwargs.setdefault("before_exec", lambda: None)
+        kwargs.setdefault("cmdline_path", "/nonexistent")
+        return pr.restart_process(**kwargs)
+
     def test_exec_is_called_with_the_original_argv(self):
         calls = []
         path = tempfile.NamedTemporaryFile(delete=False)
@@ -67,36 +96,83 @@ class RestartProcessTests(unittest.TestCase):
         path.close()
         self.addCleanup(os.unlink, path.name)
 
-        pr.restart_process(
+        self._restart(
             exec_func=lambda exe, argv: calls.append((exe, argv)),
             cmdline_path=path.name,
-            before_exec=lambda: None,
         )
 
         self.assertEqual(
-            calls, [("/usr/local/bin/python", ["/usr/local/bin/python", "-m", "src.bot"])]
+            calls,
+            [("/usr/local/bin/python", ["/usr/local/bin/python", "-m", "src.bot"])],
         )
 
     def test_explicit_argv_skips_proc(self):
         calls = []
-        pr.restart_process(
+        self._restart(
             exec_func=lambda exe, argv: calls.append((exe, argv)),
             argv=["/usr/bin/python3", "-m", "src.bot"],
-            cmdline_path="/nonexistent",
-            before_exec=lambda: None,
         )
-        self.assertEqual(calls, [("/usr/bin/python3", ["/usr/bin/python3", "-m", "src.bot"])])
+        self.assertEqual(
+            calls,
+            [("/usr/bin/python3", ["/usr/bin/python3", "-m", "src.bot"])],
+        )
+
+    def test_before_exec_runs_before_exec(self):
+        calls = []
+
+        def before():
+            calls.append("before")
+
+        self._restart(
+            exec_func=lambda exe, argv: calls.append("exec"),
+            argv=["/usr/bin/python3", "-m", "src.bot"],
+            before_exec=before,
+        )
+        self.assertEqual(calls, ["before", "exec"])
 
     def test_exec_failure_propagates(self):
         def boom(_exe, _argv):
             raise OSError("exec failed")
 
         with self.assertRaises(OSError):
-            pr.restart_process(
-                exec_func=boom,
-                argv=["python", "-m", "src.bot"],
-                before_exec=lambda: None,
+            self._restart(
+                exec_func=boom, argv=["python", "-m", "src.bot"]
             )
+
+
+class ExecBudgetTests(unittest.TestCase):
+    def _restart(self, env, now):
+        return pr.restart_process(
+            exec_func=lambda exe, argv: None,
+            argv=["/usr/bin/python3", "-m", "src.bot"],
+            before_exec=lambda: None,
+            environ=env,
+            now=now,
+        )
+
+    def test_three_execs_are_allowed_and_the_fourth_is_refused(self):
+        env = {}
+        for _ in range(pr.MAX_EXECS):
+            self._restart(env, now=1000)
+
+        with self.assertRaises(pr.ExecBudgetExceeded):
+            self._restart(env, now=1000)
+
+        self.assertEqual(env[pr.EXEC_COUNT_ENV], str(pr.MAX_EXECS + 1))
+
+    def test_budget_resets_after_the_window(self):
+        env = {}
+        self._restart(env, now=1000)
+        self._restart(env, now=1000)
+        self._restart(env, now=1000)
+        self.assertEqual(env[pr.EXEC_COUNT_ENV], "3")
+
+        self._restart(env, now=1000 + pr.EXEC_WINDOW_SECONDS + 1)
+        self.assertEqual(env[pr.EXEC_COUNT_ENV], "1")
+
+    def test_record_exec_survives_garbage_in_the_environment(self):
+        env = {pr.EXEC_COUNT_ENV: "nope", pr.EXEC_LAST_EXEC_ENV: "soon"}
+        self.assertEqual(pr.record_exec(env, now=1000), 1)
 
 
 if __name__ == "__main__":

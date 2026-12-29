@@ -24,10 +24,15 @@ from src.fortnox_client import (
 )
 from src.token_manager import TokenManager
 from src.socket_watchdog import run_watchdog, threshold_seconds
-from src.process_restart import restart_mode, restart_process
+from src.process_restart import (
+    ExecBudgetExceeded,
+    restart_mode,
+    restart_process,
+)
 from src.reconnect_backoff import ReconnectBackoff
 from src.startup_refresh import attempt_startup_refresh
 from src.health import HealthState, start_health_server
+from src.shutdown import ShutdownState
 from src.token_reload import ReadOnlyTokenReloader
 from src.status_report import format_status
 from src import refresh_metrics
@@ -74,6 +79,11 @@ fortnox_client = None
 current_access_token = None
 token_manager = TokenManager()  # Manages persistent token storage
 _refresh_lock = threading.Lock()  # Prevents concurrent token refresh attempts
+# SIGTERM drains an in-flight refresh before exiting (ticket 025); Railway's
+# drain window is 45 s, so leave a margin for the actual exit. `.locked()`
+# only observes the holder, so a SIGTERM during the startup refresh (same
+# thread) waits instead of deadlocking on a non-reentrant lock.
+shutdown_state = ShutdownState(_refresh_lock.locked)
 
 # Health endpoint state + read-only token reloader (staging), wired at startup.
 REFRESH_TIMEOUT_SECONDS = refresh_metrics.DEFAULT_REFRESH_TIMEOUT_SECONDS
@@ -83,6 +93,7 @@ health_state = HealthState(
 )
 token_reloader = None
 _current_handler = None
+_health_server = None
 
 
 # Sentinel value to distinguish a dead/invalid token from a transient network error
@@ -106,6 +117,11 @@ def refresh_fortnox_token(reason="scheduled"):
         False if a transient/network error occurred (safe to retry)
         _TOKEN_DEAD sentinel if Fortnox returned 4xx (do NOT retry - token is burned)
     """
+    if shutdown_state.is_shutting_down():
+        # The deploy path drains an in-flight refresh; starting a new one
+        # after SIGTERM would be killed by the platform's SIGKILL.
+        logger.info("🛑 Shutdown in progress - not starting a token refresh")
+        return False
     if not _refresh_lock.acquire(blocking=False):
         logger.warning("⚠️  Token refresh already in progress, skipping duplicate attempt")
         return False
@@ -410,9 +426,13 @@ def token_refresh_scheduler():
       - Access token:  1 hour
       - Refresh token: 45 days (reset on each use via rotation)
     Even if the access token lapses, the refresh token remains valid for 45 days.
+
+    Shutdown-aware (ticket 025): sleeps wake on SIGTERM and no new refresh is
+    started once shutdown has begun.
     """
-    while True:
-        time.sleep(50 * 60)  # Sleep for 50 minutes
+    while not shutdown_state.is_shutting_down():
+        if shutdown_state.wait(50 * 60):  # Sleep for 50 minutes
+            break
         logger.info("⏰ Scheduled token refresh triggered (includes price cache refresh)")
         result = refresh_fortnox_token()
         if result is _TOKEN_DEAD:
@@ -420,7 +440,8 @@ def token_refresh_scheduler():
         elif not result:
             for attempt in range(1, 4):
                 logger.warning(f"⚠️  Transient error, retrying in 2 min (attempt {attempt}/3)...")
-                time.sleep(2 * 60)
+                if shutdown_state.wait(2 * 60):
+                    break
                 retry_result = refresh_fortnox_token()
                 if retry_result is _TOKEN_DEAD:
                     logger.error("🔴 Token is dead after retry - requires re-authorization")
@@ -429,6 +450,7 @@ def token_refresh_scheduler():
                     break
             else:
                 logger.error("🔴 Token refresh failed after 3 retries - bot may stop working until next scheduled refresh")
+    logger.info("🛑 Token refresh scheduler stopped")
 
 def format_kegs_message(kegs: list, show_all: bool = False) -> str:
     """
@@ -910,6 +932,27 @@ def _wait_for_token_refresh(timeout=30.0):
     return False
 
 
+def _close_health_server():
+    """Close the /healthz listener so a re-exec can rebind the port cleanly."""
+    global _health_server
+    server = _health_server
+    _health_server = None
+    if server is None:
+        return
+    try:
+        server.shutdown()
+        server.server_close()
+        logger.info("🩺 Health endpoint closed before re-exec")
+    except Exception as e:
+        logger.warning(f"Could not close the health endpoint cleanly: {e}")
+
+
+def _before_exec():
+    """Runs after logging the re-exec and before the image is replaced."""
+    _close_health_server()
+    logging.shutdown()
+
+
 def _watchdog_restart(exit_code):
     """
     Watchdog action: restart the process in place, exit 42 only as fallback.
@@ -918,16 +961,24 @@ def _watchdog_restart(exit_code):
     platform failure modes seen on 2026-12-28/29 (restart budget exhausted,
     volume re-attach hang). ``WATCHDOG_RESTART_MODE=exit`` restores the old
     behaviour for the drill and for operators who prefer container restarts.
+
+    The re-exec is budgeted (3 per 30 minutes, ticket 025): beyond that the
+    process exits so a silent loop becomes a visible crash.
     """
     if restart_mode() == "exit":
         os._exit(exit_code)
 
+    # No new refresh may start once the restart is decided; the in-flight one
+    # is drained below so a rotation is not lost.
+    shutdown_state.begin()
     if not _wait_for_token_refresh():
         logger.warning(
             "Watchdog: token refresh still running after 30s - restarting anyway"
         )
     try:
-        restart_process()
+        restart_process(before_exec=_before_exec)
+    except ExecBudgetExceeded as e:
+        logger.critical(f"🛑 Watchdog re-exec budget exhausted ({e}) - exiting {exit_code}")
     except Exception as e:  # exec failed: fall back to the platform restart
         logger.error(f"Watchdog: in-process restart failed ({e}); exiting {exit_code}")
     os._exit(exit_code)
@@ -1068,6 +1119,11 @@ def start_bot_with_reconnection():
 # Start the app
 if __name__ == "__main__":
     try:
+        # Install SIGTERM handling before anything can block: on Railway the
+        # entrypoint makes this process PID 1, so this is the handler that
+        # drains an in-flight token refresh during a deploy (ticket 025).
+        shutdown_state.install()
+
         logger.info("Starting Fortnox Slack Bot...")
         
         # Verify environment variables
@@ -1202,7 +1258,7 @@ if __name__ == "__main__":
         
         # Health endpoint + socket status monitor (second safety net behind
         # the in-process watchdog; Railway can probe /healthz).
-        start_health_server(health_state)
+        _health_server = start_health_server(health_state)
         threading.Thread(
             target=_socket_health_monitor,
             name="socket-health-monitor",
