@@ -200,14 +200,10 @@ done
 for ip in $API_IPS; do
     docker exec "$NAME" iptables -A OUTPUT -p tcp -d "$ip" --dport 443 -j ACCEPT
 done
-# A sustained cut must actually reset the session so the client has to
-# reconnect (a blackhole can leave the half-open socket "connected" without
-# exercising reconnect at all).
-if [ "$MODE" = "recover" ]; then
-    CUT_ACTION="REJECT --reject-with tcp-reset"
-else
-    CUT_ACTION="DROP"
-fi
+# A hard reset is used for every mode. A blackhole (DROP) can leave a
+# half-open socket that still reports is_connected() == True, so neither the
+# watchdog nor the reconnect path would be exercised.
+CUT_ACTION="REJECT --reject-with tcp-reset"
 # shellcheck disable=SC2086
 docker exec "$NAME" iptables -A OUTPUT -p tcp --dport 443 -j $CUT_ACTION
 

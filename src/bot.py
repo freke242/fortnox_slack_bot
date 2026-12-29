@@ -16,7 +16,10 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from slack_bolt import App
-from slack_bolt.adapter.socket_mode import SocketModeHandler
+# Socket Mode over websocket-client instead of the builtin client: the SDK
+# starts a fresh receive thread per session, which is the property PR #2269
+# gives the builtin client (ticket 026). The default import is `builtin`.
+from slack_bolt.adapter.socket_mode.websocket_client import SocketModeHandler
 from src.fortnox_client import (
     FortnoxClient,
     FortnoxRateLimitError,
@@ -1266,6 +1269,7 @@ if __name__ == "__main__":
         ).start()
 
         # Start the bot using Socket Mode with reconnection handling
+        logger.info("🔌 Socket Mode client: websocket-client")
         logger.info("✅ Fortnox Slack Bot is running!")
         start_bot_with_reconnection()
         

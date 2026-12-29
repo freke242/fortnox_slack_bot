@@ -68,8 +68,10 @@ path with sharp edges:
 - Drill `MODE=sigterm`: `docker stop -t 45` exits promptly, log shows the
   shutdown lines, no SIGKILL.
 - Drill `MODE=exec` / `MODE=exit`: unchanged behaviour.
-- Staging: deploy, send `SIGTERM` via `railway service restart` or
-  `railway ssh kill -TERM 1`, confirm the log line and a clean exit.
+- Staging: deployed v1.0.3, `railway ssh ... kill -TERM 1` → logs
+  `SIGTERM received - shutting down` + `No token refresh in flight - exiting
+  cleanly`, exit 0, and Railway restarted the deployment 3 s later
+  (`ALWAYS`). Production verified healthy on v1.0.3 with PID 1 = `python`.
 
 ## Implementation notes (2026-12-29)
 
@@ -93,5 +95,5 @@ path with sharp edges:
 - [x] `SIGTERM` produces the shutdown log and exits 0 within the drain window.
 - [x] No refresh starts after shutdown begins; an in-flight one completes.
 - [x] Re-exec uses `execv` and honours the budget (exec 3× quickly → exit 42).
-- [ ] `drainingSeconds = 45` on staging and production.
+- [x] `drainingSeconds = 45` on staging and production.
 - [x] Unit tests green; `MODE=sigterm` container check green.

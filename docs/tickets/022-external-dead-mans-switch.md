@@ -30,9 +30,16 @@ Two independent pieces: a **heartbeat out** (proves end-to-end liveness) and a
 
 - New service variable `HEARTBEAT_URL` (e.g. a Healthchecks.io or Better Stack
   ping URL). Unset → feature off.
-- A small thread pings it every **2–5 minutes**, and **only while the watchdog
-  considers the Socket Mode session healthy**. A wedged-but-alive container
+- A small thread pings it every **2–5 minutes**, and **only while the bot can
+  prove it is still receiving from Slack**. A wedged-but-alive container
   therefore stops pinging within one interval.
+- **Do not gate on `is_connected()` alone.** The 2026-12-29 drill showed that
+  a blackhole leaves a half-open socket that still reports
+  `is_connected() == True` (no pong timeout), so a deaf bot would keep
+  pinging. The gate needs evidence of traffic: e.g. the last successfully
+  received Socket Mode frame/pong timestamp (`WebSocketApp.last_pong_tm` on
+  the `websocket_client` adapter) or a periodic bot-triggered round trip.
+  Record the chosen probe here when implemented.
 - The ping URL is a credential: store it in Railway variables, never in git.
   Log only host + path hash at startup.
 - Failure to ping must never affect the bot (log at debug, one warning per

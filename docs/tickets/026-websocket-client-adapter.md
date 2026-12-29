@@ -1,9 +1,10 @@
 # 026 — Switch Socket Mode to the `websocket_client` adapter (phase 1)
 
-**Status:** Open
+**Status:** In progress (staging soak; production still on 1.0.3)
 **Priority:** P1
 **Type:** Dependency / client swap
 **Phase:** 1
+**Implemented:** v1.0.4
 **Depends on:** [021](021-socket-mode-wedge-root-cause.md) (root cause),
 [025](025-deploy-safe-shutdown.md) (shutdown path)
 
@@ -59,6 +60,37 @@ from [025](025-deploy-safe-shutdown.md) waits for the refresh lock and calls
 `os._exit(0)`. The drill tests `close()` separately so we know whether a
 future graceful path is safe.
 
+## Drill results (2026-12-29, staging credentials, local NET_ADMIN Docker)
+
+All four cases were run against the built image with the adapter:
+
+| Case | Result |
+|---|---|
+| `MODE=sigterm` | PID 1 = `python`, `docker stop -t 45` → exit 0 in 0 s, `SIGTERM received` + `exiting cleanly` logged |
+| `MODE=recover` (90 s cut, threshold 180 s) | automatic reconnect: `Socket Mode session restored after 75s`; watchdog did **not** fire; `/healthz` back to 200; one live session at the end |
+| `MODE=exec` (threshold 30 s) | watchdog fired, `Re-executing /usr/local/bin/python -m src.bot (exec 1/3)`, one entrypoint banner, two app starts, container still running |
+| `MODE=exit` (threshold 30 s) | exit code 42 |
+
+### Findings
+
+- **The drill cut had to change from DROP to REJECT.** A blackhole leaves a
+  half-open socket that still reports `is_connected() == True`, so neither
+  the watchdog nor the reconnect path would be exercised. A TCP reset makes
+  the adapter fail fast and reconnect.
+- **The adapter reconnects very aggressively** on hard failures (sub-second
+  session replacement, each attempt opening a new WSS URL). A 90 s cut
+  produced a reconnect storm that settled once traffic returned. The 180 s
+  watchdog cap and the 3-exec budget bound the storm in a real outage.
+- **A silent partition is not detected by `is_connected()`.** During a
+  blackhole the SDK socket stays "connected" without a pong timeout, so the
+  bot can be deaf while the watchdog is quiet. This affects the builtin
+  client too; it is recorded in [022](022-external-dead-mans-switch.md) as a
+  design requirement for the heartbeat (it must not gate on
+  `is_connected()` alone).
+- The SDK logs a transient `AttributeError: 'NoneType' object has no
+  attribute 'sock'` while replacing a session mid-reconnect; it settles on
+  the next attempt and the session recovered.
+
 ## Rollout
 
 1. Staging: pin the dependency, switch the import, log the active client at
@@ -80,8 +112,8 @@ future graceful path is safe.
 
 ## Acceptance criteria
 
-- [ ] `websocket-client` pinned; import switched; startup logs the client.
-- [ ] All four drill cases green, including sustained-drop recovery.
+- [x] `websocket-client` pinned; import switched; startup logs the client.
+- [x] All four drill cases green, including sustained-drop recovery.
 - [ ] Staging: 72 h, no wedge, no watchdog trip on a healthy idle connection.
 - [ ] Production on the adapter; one real rotation/day observed.
 - [ ] [021](021-socket-mode-wedge-root-cause.md) updated: Plan A shipped, Plan B unused.

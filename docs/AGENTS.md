@@ -389,9 +389,13 @@ marker write aborts the refresh (fail closed) and retries in minutes.
 **Socket Mode wedge (bot alive but deaf):** `src/socket_watchdog.py`
 re-executes the process after 180 s without a healthy session (fresh
 interpreter, no container restart). Before v1.0.2 it exited 42 instead. If
-the bot is not responding and logs show `BrokenPipeError` reconnect loops,
+the bot is not responding and logs show reconnect/`BrokenPipeError` loops,
 check whether the `Re-executing …` line appears; if the process is gone,
 `railway service restart` / `railway redeploy` as a manual fallback.
+Since v1.0.4 the client is the `websocket-client` adapter (startup logs
+`Socket Mode client: websocket-client`), which replaces the receive thread per
+session; a blackhole that leaves the socket half-open is still only caught by
+a restart, not by `is_connected()` (see ticket 022).
 
 ### "Command 'python' not found"
 **Solution**: Use `./venv/bin/python` instead of `python`
@@ -498,6 +502,19 @@ Notes:
 ---
 
 ## 🚀 Recent Changes
+
+### 2026-12-29: v1.0.4 Socket Mode over websocket-client (ticket 026)
+- **Adapter swap**: `slack_bolt.adapter.socket_mode.websocket_client` with
+  `websocket-client==1.9.2`. The SDK starts a fresh receive thread per
+  session — the property PR #2269 gives the builtin client — so a stale
+  OpenSSL error queue cannot poison later reconnects. The startup log prints
+  `Socket Mode client: websocket-client`.
+- The watchdog is unchanged (`client.is_connected()`), and all four drill
+  cases pass: `sigterm`, `recover` (90 s cut), `exec`, `exit`.
+- **Caveat**: a silent blackhole can leave the socket "connected"; use a TCP
+  reset (as the drill now does) to exercise the client. This is recorded as a
+  requirement for the phase 3 heartbeat.
+- Staging soaks this version; production stays on v1.0.3 until it passes.
 
 ### 2026-12-29: v1.0.3 deploy-safe shutdown (ticket 025)
 - **`setpriv` entrypoint**: Python is PID 1, so `SIGTERM` reaches it during
