@@ -6,9 +6,10 @@
 **Blocked on:** a `slack_sdk` release that contains
 [python-slack-sdk#2269](https://github.com/slackapi/python-slack-sdk/pull/2269)
 (merged 2026-12-21, not in 3.53.0 — released 2026-12-18).
-**Mitigated by:** [001](001-socket-mode-watchdog.md) (watchdog exit 42 +
-admin alert) and the Railway `ALWAYS` restart policy. Mitigation costs one
-process restart per wedge; it does not stop the wedge.
+**Mitigated by:** [001](001-socket-mode-watchdog.md) (watchdog + admin
+alert), [023](023-watchdog-in-process-reexec.md) (in-place re-exec, so no
+container restart) and the Railway `ALWAYS` restart policy (fallback only).
+Mitigation costs one process restart per wedge; it does not stop the wedge.
 
 ## Problem
 

@@ -76,6 +76,8 @@ locally:
 ```bash
 # env file: real staging Slack tokens, dummy FORTNOX_* values,
 # TOKEN_STORAGE_READONLY=true, no DATABASE_URL; chmod 600, delete afterwards
+# exec mode (v1.0.2+): MODE=exec THRESHOLD=30 asserts a re-exec with no
+# container restart; the default MODE=exit asserts exit code 42
 DRILL_ENV_FILE=/tmp/drill.env ./scripts/drill_watchdog.sh
 ```
 
@@ -114,6 +116,7 @@ fortnox_slack_bot/
 │   ├── fortnox_client.py      # Fortnox API client (with pagination)
 │   ├── token_manager.py       # Token persistence handler
 │   ├── socket_watchdog.py     # Restarts the process when Socket Mode wedges
+│   ├── process_restart.py     # In-place re-exec (fresh OpenSSL/socket state)
 │   ├── reconnect_backoff.py   # Exponential backoff for handler restarts
 │   ├── startup_refresh.py     # Bounded retries for startup token refresh
 │   ├── token_reload.py        # Read-only token reload (staging)
@@ -202,12 +205,18 @@ sudo coredumpctl vacuum --no-pager
 
 #### Restart policy must be `ALWAYS`
 
-Both services are set to `restartPolicyType: ALWAYS`. The socket watchdog
-deliberately exits **42** after 180 s without a session, so the platform must
-always restart the container. With `ON_FAILURE` the retry budget is finite
-(staging max 3, production max 10) and the service is simply **left stopped**
-once it is used up — which is how staging ended up down for 18 h on
-2026-12-28.
+Both services are set to `restartPolicyType: ALWAYS`.
+
+Since v1.0.2 the watchdog normally **re-executes the process in place**
+(`WATCHDOG_RESTART_MODE=exec`, the default), so no container restart is
+involved. `ALWAYS` is still required for the fallback path: with
+`WATCHDOG_RESTART_MODE=exit` (or if `execvp` fails) the process exits **42**
+and the platform must start a fresh container. With `ON_FAILURE` the retry
+budget is finite (staging max 3, production max 10) and the service is left
+stopped once it is used up — how staging was down for 18 h on 2026-12-28.
+`ALWAYS` alone is not sufficient either: on 2026-12-29 Railway stopped the
+production deployment anyway when the replacement container hung on the
+volume mount.
 
 To check (read-only):
 
@@ -272,7 +281,7 @@ Fortnox **only allows ONE active OAuth session per application**. When you gener
 
 **Token Management Files:**
 - `src/token_manager.py` - Handles reading/writing tokens with thread-safe locking
-- `src/socket_watchdog.py` - Hard-exits the process when Socket Mode stays down (Railway restarts it)
+- `src/socket_watchdog.py` - Restarts the process in place when Socket Mode stays down (exit 42 fallback via `WATCHDOG_RESTART_MODE=exit`)
 - `fortnox_tokens.json` - Stores current access_token and refresh_token locally (created automatically)
 - `scripts/get_fortnox_token.py` - ⚠️ **PRODUCTION ONLY** - Generates initial tokens via OAuth flow
 - `scripts/bootstrap_tokens.py` - One-shot seed/replace of stored tokens from env (`--replace` required for existing storage)
@@ -335,10 +344,12 @@ marker write aborts the refresh (fail closed) and retries in minutes.
    (via a temporary Railway start command or `railway ssh`)
 4. Restart the bot and check for "Access token refreshed successfully"
 
-**Socket Mode wedge (bot alive but deaf):** `src/socket_watchdog.py` exits
-the process after 180s without a healthy session so Railway starts a clean
-container. If the bot is not responding but logs show `BrokenPipeError`
-reconnect loops, redeploy/restart the service.
+**Socket Mode wedge (bot alive but deaf):** `src/socket_watchdog.py`
+re-executes the process after 180 s without a healthy session (fresh
+interpreter, no container restart). Before v1.0.2 it exited 42 instead. If
+the bot is not responding and logs show `BrokenPipeError` reconnect loops,
+check whether the `Re-executing …` line appears; if the process is gone,
+`railway service restart` / `railway redeploy` as a manual fallback.
 
 ### "Command 'python' not found"
 **Solution**: Use `./venv/bin/python` instead of `python`
@@ -376,9 +387,11 @@ on_error invoked (… error: BrokenPipeError, message: [Errno 32] Broken pipe)
   (or `railway redeploy` if the CLI reports "Problem processing request").
   The process must be replaced; in-process reconnects will not recover.
 - Root cause and the permanent fix: [tickets/021](tickets/021-socket-mode-wedge-root-cause.md).
-- v1.0.1+ trips the watchdog (exit 42) and DMs the admin after 180 s, so a
-  wedge should also produce an alert. No alert + no container = the restart
-  policy is not `ALWAYS`; see "Restart policy must be `ALWAYS`" above.
+- v1.0.1+ trips the watchdog and DMs the admin after 180 s. v1.0.2+
+  re-executes the process in place, so the container stays up and no
+  `Mounting volume` line appears. A stopped container means the fallback was
+  used and the platform did not restart it; see "Restart policy must be
+  `ALWAYS`" above.
 
 Otherwise:
 

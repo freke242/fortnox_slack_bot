@@ -1,5 +1,7 @@
 """Unit tests for the Socket Mode watchdog decision logic."""
+import os
 import unittest
+from unittest import mock
 
 from src import socket_watchdog as sw
 
@@ -40,6 +42,28 @@ class IsExpiredTests(unittest.TestCase):
         self.assertTrue(sw.is_expired(0.0, 240.0, threshold=180))
 
 
+class ThresholdTests(unittest.TestCase):
+    def test_default_threshold(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(sw.threshold_seconds(), 180)
+
+    def test_env_override(self):
+        with mock.patch.dict(os.environ, {sw.THRESHOLD_ENV: "30"}):
+            self.assertEqual(sw.threshold_seconds(), 30)
+
+    def test_rejects_values_below_the_minimum(self):
+        with mock.patch.dict(os.environ, {sw.THRESHOLD_ENV: "1"}):
+            self.assertEqual(sw.threshold_seconds(), 180)
+
+    def test_rejects_garbage(self):
+        with mock.patch.dict(os.environ, {sw.THRESHOLD_ENV: "soon"}):
+            self.assertEqual(sw.threshold_seconds(), 180)
+
+    def test_explicit_value_wins(self):
+        with mock.patch.dict(os.environ, {sw.THRESHOLD_ENV: "30"}):
+            self.assertEqual(sw.threshold_seconds("45"), 45)
+
+
 class RunWatchdogTests(unittest.TestCase):
     def _run(self, connected_sequence, polls, threshold=180, poll_seconds=15):
         exits = []
@@ -61,7 +85,7 @@ class RunWatchdogTests(unittest.TestCase):
         )
         return exits, stuck
 
-    def test_wedged_socket_exits_once_after_threshold(self):
+    def test_wedged_socket_calls_the_restart_action_once(self):
         # 12 polls * 15s = 180s, the first expired poll.
         exits, stuck = self._run([False] * 20, polls=20)
         self.assertEqual(exits, [42])

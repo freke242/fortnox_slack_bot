@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-29
+
+### Changed
+- The Socket Mode watchdog now **re-executes the process in place**
+  (`os.execvp` from the original command line) instead of exiting 42 for a
+  container restart. A fresh interpreter is all the stale-OpenSSL wedge needs,
+  and it removes the dependency on Railway restarting the container — which
+  failed twice in a week (exhausted `ON_FAILURE` budget on staging; a hung
+  `/data` volume attach on production left the deployment `CRASHED` and
+  stopped for 3 h 24 min even with `restartPolicyType: ALWAYS`).
+- `exit 42` remains the fallback if the re-exec itself fails, and
+  `WATCHDOG_RESTART_MODE=exit` restores the old behaviour for the drill.
+- The watchdog waits up to 30 s for an in-flight Fortnox token refresh to
+  finish before restarting, so a rotation is never killed mid-flight.
+
+### Added
+- `SOCKET_WATCHDOG_THRESHOLD_SECONDS` (default 180, minimum 5) so the local
+  NET_ADMIN drill can exercise the watchdog in ~40 s.
+
 ## [1.0.1] - 2026-12-28
 
 ### Added

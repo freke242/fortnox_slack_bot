@@ -23,7 +23,8 @@ from src.fortnox_client import (
     FortnoxTimeoutError,
 )
 from src.token_manager import TokenManager
-from src.socket_watchdog import run_watchdog
+from src.socket_watchdog import run_watchdog, threshold_seconds
+from src.process_restart import restart_mode, restart_process
 from src.reconnect_backoff import ReconnectBackoff
 from src.startup_refresh import attempt_startup_refresh
 from src.health import HealthState, start_health_server
@@ -891,14 +892,54 @@ def _call_fortnox(method_name, *args, **kwargs):
         return getattr(client, method_name)(*args, **kwargs)
 
 
+def _wait_for_token_refresh(timeout=30.0):
+    """
+    Wait until no Fortnox refresh is in flight.
+
+    A re-exec or exit during a refresh could lose the rotated refresh token
+    (Fortnox invalidates the old one), which is exactly what the rotation
+    marker warns about. Refreshes take well under a second, so this is
+    normally instant.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if _refresh_lock.acquire(blocking=False):
+            _refresh_lock.release()
+            return True
+        time.sleep(0.25)
+    return False
+
+
+def _watchdog_restart(exit_code):
+    """
+    Watchdog action: restart the process in place, exit 42 only as fallback.
+
+    A fresh process is all the stale-OpenSSL wedge needs, and it avoids the
+    platform failure modes seen on 2026-12-28/29 (restart budget exhausted,
+    volume re-attach hang). ``WATCHDOG_RESTART_MODE=exit`` restores the old
+    behaviour for the drill and for operators who prefer container restarts.
+    """
+    if restart_mode() == "exit":
+        os._exit(exit_code)
+
+    if not _wait_for_token_refresh():
+        logger.warning(
+            "Watchdog: token refresh still running after 30s - restarting anyway"
+        )
+    try:
+        restart_process()
+    except Exception as e:  # exec failed: fall back to the platform restart
+        logger.error(f"Watchdog: in-process restart failed ({e}); exiting {exit_code}")
+    os._exit(exit_code)
+
+
 def _run_socket_watchdog(handler, stop_event):
     """
-    Exit the process when the Socket Mode session stays down too long.
+    Restart the bot when the Socket Mode session stays down too long.
 
-    The hard exit inside run_watchdog() is deliberate: the SDK reconnect loop
-    never returns from handler.start(), and sys.exit() from this thread would
-    not stop the process. A fresh container is the only known cure for the
-    stale-socket state.
+    The SDK reconnect loop never returns from handler.start(), and sys.exit()
+    from this thread would not stop the process, so the watchdog replaces the
+    process image (or exits 42 when WATCHDOG_RESTART_MODE=exit).
     """
     def get_connected():
         try:
@@ -915,7 +956,13 @@ def _run_socket_watchdog(handler, stop_event):
             "shortly. If this repeats, check the Railway logs."
         )
 
-    run_watchdog(get_connected, on_stuck, stop_event)
+    run_watchdog(
+        get_connected,
+        on_stuck,
+        stop_event,
+        threshold=threshold_seconds(),
+        exit_func=_watchdog_restart,
+    )
 
 
 def _socket_health_monitor():
@@ -939,7 +986,8 @@ def start_bot_with_reconnection():
     Repeated short-lived sessions back off exponentially (5s → 60s, ±20%
     jitter); a session that stays up for at least 5 minutes resets the
     backoff. The watchdog still owns the terminal case: 180s without a
-    healthy session exits the process for a clean container restart.
+    healthy session re-executes the process (or exits 42 with
+    WATCHDOG_RESTART_MODE=exit so the platform restarts the container).
     """
     global _current_handler
 

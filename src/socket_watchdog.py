@@ -19,6 +19,40 @@ logger = logging.getLogger(__name__)
 POLL_SECONDS = 15
 TIMEOUT_SECONDS = 180
 EXIT_CODE = 42
+THRESHOLD_ENV = "SOCKET_WATCHDOG_THRESHOLD_SECONDS"
+MIN_THRESHOLD_SECONDS = 5
+
+
+def threshold_seconds(value=None):
+    """
+    Downtime before the watchdog acts; 180 s unless overridden.
+
+    ``SOCKET_WATCHDOG_THRESHOLD_SECONDS`` exists for the local drill, which
+    would otherwise wait three minutes for every run. Values below
+    ``MIN_THRESHOLD_SECONDS`` are rejected so a stray env var cannot make the
+    bot restart during a normal 5 s reconnect.
+    """
+    if value is None:
+        value = os.environ.get(THRESHOLD_ENV)
+    if value in (None, ""):
+        return TIMEOUT_SECONDS
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        logger.warning(
+            "Invalid %s=%r - using %ss", THRESHOLD_ENV, value, TIMEOUT_SECONDS
+        )
+        return TIMEOUT_SECONDS
+    if seconds < MIN_THRESHOLD_SECONDS:
+        logger.warning(
+            "%s=%s is below %ss - using %ss",
+            THRESHOLD_ENV,
+            value,
+            MIN_THRESHOLD_SECONDS,
+            TIMEOUT_SECONDS,
+        )
+        return TIMEOUT_SECONDS
+    return seconds
 
 
 def is_expired(disconnected_since, now, threshold=TIMEOUT_SECONDS):
@@ -82,7 +116,7 @@ def run_watchdog(
             logger.critical(
                 f"🚨 Socket Mode has been down for {int(down_for)}s "
                 f"(threshold {int(threshold)}s). "
-                "Exiting for a clean container restart..."
+                "Restarting for a fresh Socket Mode client..."
             )
             try:
                 on_stuck(down_for)

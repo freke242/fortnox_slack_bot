@@ -32,10 +32,17 @@
 #
 #   chmod 600 that file and delete it afterwards.
 #
+# Modes (MODE=...):
+#   exit  (default) watchdog exits 42; asserts the platform-restart fallback.
+#   exec            watchdog re-executes the process in place (v1.0.2+);
+#                   asserts one entrypoint banner, a second app start and the
+#                   container still running.
+#
 # Usage:
 #   DRILL_ENV_FILE=/tmp/drill.env ./scripts/drill_watchdog.sh
+#   MODE=exec THRESHOLD=30 DRILL_ENV_FILE=/tmp/drill.env ./scripts/drill_watchdog.sh
 #
-# Exit code: 0 when the watchdog exited 42, 1 otherwise.
+# Exit code: 0 when the expected watchdog action was observed, 1 otherwise.
 #
 set -euo pipefail
 
@@ -44,6 +51,13 @@ IMAGE=${IMAGE:-fortnox-bot:drill}
 NAME=${NAME:-fortnox-drill}
 LOG=${LOG:-/tmp/opencode/drill_container.log}
 HEALTH_PORT=${HEALTH_PORT:-3000}
+MODE=${MODE:-exit}
+THRESHOLD=${THRESHOLD:-180}
+
+case "$MODE" in
+    exec|exit) ;;
+    *) echo "❌ MODE must be exec or exit (got $MODE)" >&2; exit 2 ;;
+esac
 
 if [ ! -r "$DRILL_ENV_FILE" ]; then
     echo "❌ DRILL_ENV_FILE not readable: $DRILL_ENV_FILE" >&2
@@ -76,6 +90,8 @@ docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" \
     --cap-add=NET_ADMIN \
     --env-file "$DRILL_ENV_FILE" \
+    -e WATCHDOG_RESTART_MODE="$MODE" \
+    -e SOCKET_WATCHDOG_THRESHOLD_SECONDS="$THRESHOLD" \
     -p "127.0.0.1:${HEALTH_PORT}:${HEALTH_PORT}" \
     "$IMAGE" >/dev/null
 
@@ -145,8 +161,12 @@ else
     echo "ip6tables unavailable - IPv6 Slack traffic would not be blocked"
 fi
 
-echo "== wait for watchdog exit (max 7 min) =="
+echo "== wait for the watchdog action (max 7 min) =="
 for _ in $(seq 1 210); do
+    if [ "$MODE" = "exec" ] && docker logs "$NAME" 2>&1 | grep -q "Re-executing"; then
+        sleep 8   # let the new process get through startup
+        break
+    fi
     if [ "$(docker inspect -f '{{.State.Running}}' "$NAME")" != "true" ]; then
         break
     fi
@@ -155,14 +175,28 @@ done
 
 docker logs "$NAME" > "$LOG" 2>&1 || true
 echo "== relevant log lines =="
-grep -E "watchdog|down|CRITICAL|Admin alert|admin alert|Bolt|restored|Exiting" "$LOG" | tail -20 || true
+grep -E "watchdog|down|CRITICAL|Admin alert|admin alert|Bolt|restored|Re-executing|Starting Fortnox Slack Bot" "$LOG" | tail -25 || true
+echo "full log: $LOG"
+
+if [ "$MODE" = "exec" ]; then
+    RUNNING=$(docker inspect -f '{{.State.Running}}' "$NAME")
+    BANNERS=$(grep -c "ENTRYPOINT: Starting" "$LOG" || true)
+    STARTS=$(grep -c "__main__ - INFO - Starting Fortnox Slack Bot" "$LOG" || true)
+    REEXEC=$(grep -c "Re-executing" "$LOG" || true)
+    echo "== running=$RUNNING entrypoint_banners=$BANNERS app_starts=$STARTS re-execs=$REEXEC =="
+    if [ "$RUNNING" != "true" ] || [ "$BANNERS" -ne 1 ] || [ "$STARTS" -lt 2 ] || [ "$REEXEC" -lt 1 ]; then
+        echo "❌ drill failed: expected an in-process re-exec with no container restart" >&2
+        exit 1
+    fi
+    echo "✅ in-process re-exec drill passed"
+    exit 0
+fi
 
 EXIT_CODE=$(docker inspect -f '{{.State.ExitCode}}' "$NAME")
 echo "== exit code: $EXIT_CODE (expected 42) =="
-echo "full log: $LOG"
 
 if [ "$EXIT_CODE" != "42" ]; then
     echo "❌ drill failed: expected exit 42" >&2
     exit 1
 fi
-echo "✅ watchdog drill passed"
+echo "✅ watchdog drill passed (exit mode)"
