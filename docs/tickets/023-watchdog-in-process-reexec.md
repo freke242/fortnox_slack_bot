@@ -1,6 +1,6 @@
 # 023 — Watchdog restarts the process in place (v1.0.2)
 
-**Status:** In progress
+**Status:** Done
 **Priority:** P1
 **Type:** Reliability
 **Depends on:** [001](001-socket-mode-watchdog.md) (watchdog),
@@ -73,10 +73,27 @@ Files: `src/process_restart.py` (new, no Slack imports), `src/bot.py`
 - Production: watch the first wedge; `uptime_seconds` resets, no
   `Mounting volume` line, no deployment status change.
 
+## Release (2026-12-29)
+
+| Step | Result |
+|---|---|
+| Staging | `b21eafe` → deployment `da323756`, SUCCESS; `/healthz` 200, version **1.0.2**, socket connected |
+| Production | `main` fast-forward `ff1cf9a..b21eafe` → deployment `a777659b`, SUCCESS |
+| Production startup | `Tokens read from database`, refresh **458 ms** (save 34 ms, total 493 ms), `🩺 Health endpoint listening`, `⚡️ Bolt app is running!`, zero `BrokenPipeError` |
+| Tag | `v1.0.2` → `b21eafe` (pushed) |
+| Drill | exec mode and exit mode both green (see above) |
+
+Worth recording: this deploy's volume attach took **~57 s** (`Mounting volume`
+at 06:09:5x, tokens read 06:10:47) and still succeeded, while the failed
+restart on 02:30 was killed after 35 s. The attach is slow and the window is
+tight — another reason not to depend on container restarts for the wedge.
+
 ## Acceptance criteria
 
-- [ ] `src/process_restart.py` + wiring + unit tests.
-- [ ] Exec-mode drill passes; exit mode still returns 42.
-- [ ] Staging survives a wedge without a container restart.
+- [x] `src/process_restart.py` + wiring + unit tests.
+- [x] Exec-mode drill passes; exit mode still returns 42.
+- [ ] Staging survives a real wedge without a container restart.
+      (Waiting for the next natural `BrokenPipe` storm; staging is v1.0.2.)
 - [ ] Production on v1.0.2; first wedge recovered in place.
-- [ ] CHANGELOG, `docs/AGENTS.md`, ticket 021 updated.
+      (Deployed; first real wedge still to be observed.)
+- [x] CHANGELOG, `docs/AGENTS.md`, ticket 021 updated.

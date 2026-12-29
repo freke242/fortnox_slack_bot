@@ -48,6 +48,7 @@ Production (`v1.0.0`, no watchdog):
 | Error rate while wedged | ~347 `BrokenPipeError`/hour for 6 d 20 h |
 | Visible symptom | none: process alive, tokens refreshing, no alert |
 | Recovery | manual redeploy 2026-12-28 20:17 UTC (`9e8c044d`) |
+| 2026-12-29 | wedged again at 02:26; watchdog exited 42 correctly, then Railway stopped the deployment when the replacement container hung on the volume attach (down 3 h 24 min) → [023](023-watchdog-in-process-reexec.md) |
 
 Both wedges follow a normal Slack endpoint rotation (the SDK logs a session
 per ~5 h). Most rotations reconnect cleanly; the failure appears when the
