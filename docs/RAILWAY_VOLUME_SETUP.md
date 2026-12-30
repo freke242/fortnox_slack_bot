@@ -1,5 +1,12 @@
 # Railway Volume Setup for Token Persistence
 
+> **Historical (2026-12-30, v1.0.6).** The production service no longer
+> mounts a volume. Postgres has been the authoritative token store since
+> 2025-10-25; the `/data` mirror caused container-start hangs and was removed
+> in [tickets/024](tickets/024-consider-dropping-data-volume.md). The volume
+> object is retained for rollback only. Keep this page for the rollback
+> procedure; do not follow it for new deployments.
+
 ## Problem
 
 Railway containers are **ephemeral** - they're recreated on every deployment. This means:

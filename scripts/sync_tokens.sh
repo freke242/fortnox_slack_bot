@@ -1,21 +1,27 @@
 #!/bin/bash
-# Sync Fortnox tokens from Railway production to local file
+# Sync Fortnox tokens from Railway production to a local file
 #
-# This script uses `railway ssh` to cat the persisted fortnox_tokens.json file
-# from the production service volume and saves it locally for development.
+# Postgres is the authoritative token store. This script runs a small Python
+# snippet inside the production container (over `railway ssh`) that reads the
+# single row from `fortnox_tokens` and prints it as JSON. It does not touch the
+# Fortnox API, so it can never rotate or invalidate the live pair.
+#
+# Since v1.0.5 the bot no longer needs the `/data` volume (ticket 024); nothing
+# here depends on a file on a volume.
 #
 # Prerequisites:
 # - Railway CLI installed and linked (`railway login`, `railway link`)
-# - Production service mounted volume at /data containing fortnox_tokens.json
+# - `DATABASE_URL` set on the production service (it always is)
 
-set -e
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 TOKEN_FILE="${PROJECT_ROOT}/fortnox_tokens.json"
 LOCAL_PYTHON="${PROJECT_ROOT}/venv/bin/python3"
+SERVICE="${SYNC_SERVICE:-production}"
 
-echo "🔄 Fetching Fortnox tokens from Railway production..."
+echo "🔄 Fetching Fortnox tokens from Railway ${SERVICE} (Postgres)..."
 echo ""
 
 # Check if Railway CLI is installed
@@ -30,21 +36,52 @@ if ! command -v railway &> /dev/null; then
     exit 1
 fi
 
-TOKENS_JSON=""
-REMOTE_PATH="/data/fortnox_tokens.json"
 TMP_ERR="$(mktemp)"
+TMP_PY="$(mktemp)"
+TMP_OUT="$(mktemp)"
+cleanup() {
+    rm -f "$TMP_ERR" "$TMP_PY" "$TMP_OUT"
+}
+trap cleanup EXIT
 
-if ! TOKENS_JSON=$(railway ssh --service production -- cat "$REMOTE_PATH" 2>"$TMP_ERR"); then
-    echo "❌ Failed to retrieve tokens from Railway production"
+cat > "$TMP_PY" <<'PY'
+import json
+import os
+import sys
+
+import psycopg2
+
+url = os.environ.get("DATABASE_URL")
+if not url:
+    sys.exit("DATABASE_URL is not set in the container")
+
+conn = psycopg2.connect(url)
+try:
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT access_token, refresh_token FROM fortnox_tokens WHERE id = 1"
+        )
+        row = cur.fetchone()
+finally:
+    conn.close()
+
+if not row:
+    sys.exit("no token row in Postgres (fortnox_tokens id=1)")
+
+print(json.dumps({"access_token": row[0], "refresh_token": row[1]}))
+PY
+
+if ! railway ssh --service "$SERVICE" -- python - < "$TMP_PY" > "$TMP_OUT" 2>"$TMP_ERR"; then
+    echo "❌ Failed to read tokens from ${SERVICE}"
     echo ""
     cat "$TMP_ERR"
-    rm -f "$TMP_ERR"
     exit 1
 fi
-rm -f "$TMP_ERR"
+
+TOKENS_JSON="$(cat "$TMP_OUT")"
 
 if [ -z "$TOKENS_JSON" ]; then
-    echo "❌ Failed to retrieve tokens from Railway production"
+    echo "❌ Failed to retrieve tokens from ${SERVICE}"
     exit 1
 fi
 
@@ -63,15 +100,17 @@ fi
 REFRESH_TOKEN=$(echo "$TOKENS_JSON" | "$LOCAL_PYTHON" -c "import sys, json; data=json.load(sys.stdin); print(data.get('refresh_token',''))" 2>/dev/null)
 
 if [ -z "$REFRESH_TOKEN" ]; then
-    echo "❌ Invalid token format from production"
+    echo "❌ Invalid token format from ${SERVICE}"
     exit 1
 fi
 
-# Save to local file
-echo "$TOKENS_JSON" > "$TOKEN_FILE"
+# Save to local file (private from the moment it exists)
+umask 077
+printf '%s\n' "$TOKENS_JSON" > "${TOKEN_FILE}.tmp"
+chmod 600 "${TOKEN_FILE}.tmp"
+mv "${TOKEN_FILE}.tmp" "$TOKEN_FILE"
 
 echo "✅ Token sync complete!"
-echo "   Saved to: ${TOKEN_FILE}"
+echo "   Saved to: ${TOKEN_FILE} (mode 600)"
 echo "   Refresh token ends with: ...${REFRESH_TOKEN: -3}"
 echo "   You can now run the bot locally with fresh tokens"
-

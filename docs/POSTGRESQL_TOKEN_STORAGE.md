@@ -275,11 +275,14 @@ SLACK_* = testing/dev workspace (same as staging)
 **Syncing Tokens for Local Dev:**
 
 ```bash
-# Pull latest tokens from production volume via Railway CLI (`railway ssh`)
+# Read the current pair from production Postgres via Railway CLI (`railway ssh`)
 ./scripts/sync_tokens.sh
 ```
 
-The script uses Railway CLI (`railway ssh -- cat /data/fortnox_tokens.json > fortnox_tokens.json`) to fetch tokens from production and save locally.
+The script runs a small read-only `psycopg2` query inside the production
+container and writes the result to a mode-600 local file. It never calls the
+Fortnox API, so it cannot rotate the live pair. (Before v1.0.6 it copied
+`/data/fortnox_tokens.json` from the volume; see ticket 024.)
 
 ---
 

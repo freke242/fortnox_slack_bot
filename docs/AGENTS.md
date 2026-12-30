@@ -327,7 +327,7 @@ Fortnox **only allows ONE active OAuth session per application**. When you gener
 - `fortnox_tokens.json` - Stores current access_token and refresh_token locally (created automatically)
 - `scripts/get_fortnox_token.py` - ⚠️ **PRODUCTION ONLY** - Generates initial tokens via OAuth flow
 - `scripts/bootstrap_tokens.py` - One-shot seed/replace of stored tokens from env (`--replace` required for existing storage)
-- `scripts/sync_tokens.sh` - Syncs tokens from production to local file (uses `railway ssh -- cat /data/fortnox_tokens.json > fortnox_tokens.json` under the hood)
+- `scripts/sync_tokens.sh` - Syncs tokens from production to a local mode-600 file (runs a read-only `psycopg2` query over `railway ssh`; never calls Fortnox)
 
 **Env vars are a seed only.** `initialize_from_env()` writes them only when
 storage is empty. There is no force-overwrite flag: restarting never replaces

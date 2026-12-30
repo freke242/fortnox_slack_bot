@@ -144,34 +144,32 @@ railway variables --service production --json > /tmp/vars.json
 ```
 
 
-## Token Management (NEW - 2025-10-25)
+## Token Management
 
-The bot uses persistent file storage for tokens (`fortnox_tokens.json`) to handle Fortnox's token rotation.
+Postgres is the authoritative token store. Production keeps the single
+`fortnox_tokens` row (`id = 1`) and updates it on every refresh; Fortnox
+rotates the refresh token on every refresh, so the stored pair is the only
+live one. Since **v1.0.6** the production service no longer mounts the
+`/data` volume (ticket 024). The volume only held a 4 KB mirror of this row
+and could block a container start ("Mounting volume" hangs), which is the one
+failure mode that could still turn a routine restart into an outage.
 
-### ⚠️ CRITICAL: Railway Volumes Required
+Token flow:
 
-**Railway containers are ephemeral** - the token file is lost on every deployment!
+- **Startup**: read Postgres → fall back to a local file (absent in
+  production now) → seed from `FORTNOX_*` env **only if storage is empty**.
+- **Every 50 minutes**: refresh inside `pg_try_advisory_lock(0x464F5254)`
+  (ticket 027), then save the rotated pair to Postgres. Without the volume
+  variable set, no mirror file is written at all.
+- **Redeploys**: the new container reads the row the old one wrote; the
+  advisory lock plus post-lock re-read make an overlap safe.
+- **Recovery**: if the row is lost, seed from env or re-run the OAuth grant
+  (see troubleshooting below). The old volume file was only ever as fresh as
+  the last save, so it was a convenience rather than a backup.
 
-Without a volume:
-- ❌ Bot reinitializes from environment variables on EVERY deploy
-- ❌ If env vars have old tokens → "invalid_grant" error
-- ❌ You must update env vars with fresh tokens after each deployment
-
-**SOLUTION**: Set up a Railway Volume for persistent storage.
-
-👉 **See [RAILWAY_VOLUME_SETUP.md](./RAILWAY_VOLUME_SETUP.md) for step-by-step instructions**
-
-### How Token Management Works
-
-With volume:
-- ✅ **First deploy**: Bot creates `fortnox_tokens.json` from environment variables
-- ✅ **Token rotation**: New refresh tokens saved to volume (survives redeploys)
-- ✅ **Redeploys**: Bot loads existing tokens from volume
-- ✅ **No manual updates**: Tokens persist automatically
-
-Without volume:
-- ⚠️ Token file recreated on every deploy from (potentially stale) env vars
-- ⚠️ Must update env vars manually when tokens change
+The volume object still exists in Railway for rollback; re-attaching it and
+redeploying restores the old behaviour. See
+[RAILWAY_VOLUME_SETUP.md](./RAILWAY_VOLUME_SETUP.md) (historical).
 
 ### Staging: read-only database role
 
