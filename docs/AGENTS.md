@@ -185,30 +185,59 @@ to:
 COPY *.py .
 ```
 
-#### ⚠️ Railway CLI: never pipe output into `head`/`grep -q`
+#### ⚠️ Railway CLI: always capture output to a file (SIGABRT on EPIPE)
 
-`railway` is a Rust binary built with `panic=abort`, and Rust ignores
-`SIGPIPE`. When a downstream command exits early (`head -n`, `grep -q`, a
-pager you quit), the next write to the closed pipe fails with `EPIPE` and
-`println!` panics → the CLI dies with **SIGABRT** and dumps a core file.
-The shell reports the *consumer's* exit status, so the call looks successful
-while `railway` actually crashed and you only got a truncated slice.
+`railway` is a Rust binary built with `panic=abort`. Rust ignores `SIGPIPE`,
+so when the read end of its stdout closes early the next `println!` panics
+and aborts the process. A coredump from 2026-12-30 contains the exact panic:
 
-This is an upstream bug in the CLI (v5.91.2), not a failed command.
+```
+thread 'main' panicked at library/std/src/io/stdio.rs:1209:9:
+failed printing to stdout: Broken pipe (os error 32)
+```
 
-**Do this instead — capture first, trim after:**
+The API call had already succeeded and the full JSON response was still in
+memory — the crash happened only while **printing** it. So:
+
+- a crash does **not** mean the Railway operation failed (for read-only
+  commands it definitely succeeded);
+- for a mutating command (`redeploy`, `volume detach`, variable updates) the
+  action may already be applied even though the CLI aborted;
+- the shell reports the *consumer's* exit status, so `railway … | head`
+  looks successful while you got a truncated slice and a core file.
+
+This is upstream [railwayapp/cli#1126](https://github.com/railwayapp/cli/issues/1126)
+(related #1399, fix PR [#1401](https://github.com/railwayapp/cli/pull/1401)),
+not an Omarchy or system problem. Until the fix ships, treat this as a hard
+rule:
+
+**Redirect every `railway` invocation to a file, then read the file.**
+Do not pipe it, even for `railway status`, and never into `head`, `grep -q`,
+`grep -m`, `less`, or anything else that can exit before EOF.
 
 ```bash
+railway status > /tmp/railway.status 2>&1
+cat /tmp/railway.status          # or grep/head the FILE, not the CLI
+
 railway deployment list --service staging > /tmp/railway.out 2>&1
 head -4 /tmp/railway.out
 ```
 
-If you must pipe, check the producer's status with `PIPESTATUS`:
+`$(railway …)` command substitution is safe (the shell reads to EOF), but a
+file is easier to inspect after a failure. Piping through `cat` or `tee`
+also reads to EOF, but there is no reason to risk it.
+
+If an existing script must pipe, fail loudly on the producer rather than the
+consumer:
 
 ```bash
-railway logs --service staging | head -20
-echo "${PIPESTATUS[0]}"   # non-zero => railway aborted, output incomplete
+set -o pipefail
+railway logs --service staging --since 10m | head -20
+echo "${PIPESTATUS[0]}"   # 134/SIGABRT => truncated output, CLI crashed
 ```
+
+Do not use `railway logs` without `--since`/`--lines`: it streams forever and
+will fill a redirected file.
 
 Core dumps land in `/var/lib/systemd/coredump/core.railway.*.zst` and are
 harmless. They need root to remove:
@@ -218,6 +247,10 @@ sudo rm -f /var/lib/systemd/coredump/core.railway.*.zst
 # or (removes all older than a day):
 sudo coredumpctl vacuum --no-pager
 ```
+
+On this machine `railway` resolves through mise to npm `@railway/cli`
+(currently 5.91.2); there is only one install. The bug is in the CLI's print
+path, so check `railway --version` before assuming a fix is present.
 
 #### Restart policy must be `ALWAYS`
 
