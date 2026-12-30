@@ -96,6 +96,11 @@ The script runs the production image with `--cap-add=NET_ADMIN`, allows
 `:443`, and expects the selected mode's outcome. It never touches the
 database or the Fortnox API.
 
+The local `.env` Slack tokens are invalid (`invalid_auth`). Drills that need
+a live Socket Mode session (`MODE=recover`) must use the staging credentials,
+fetched to a temp file, `chmod 600`, and deleted/shredded afterwards. Docker
+access on this machine needs `newgrp docker` in the shell (there is no `sg`).
+
 ### Test Fortnox API Connection
 To test the Fortnox API integration:
 ```bash
@@ -277,6 +282,81 @@ minutes** (`WATCHDOG_EXEC_COUNT` / `WATCHDOG_LAST_EXEC_EPOCH`). Beyond that
 the process logs CRITICAL and exits **42**, so a silent exec loop becomes a
 visible crash. The health server is closed before `execv` so the new image
 can rebind `$PORT`.
+
+#### Checking production and staging
+
+Capture Railway output to a file first, then trim (see the SIGPIPE note
+above). Run the same block with `--service staging` for staging.
+
+```bash
+# 1. Which code is live? (newest first; meta.commitHash identifies the build)
+railway deployment list --service production --json > /tmp/dep.json 2>&1
+python3 - <<'PY'
+import json
+for x in json.load(open("/tmp/dep.json"))[:3]:
+    print(x["status"], (x.get("meta") or {}).get("commitHash", "")[:7], x["id"])
+PY
+
+# 2. Is the bot alive and connected? (inside the container; PORT is 3000)
+railway ssh --service production -- python -c "import json,os,urllib.request; p=os.environ.get('PORT','3000'); print(json.dumps(json.load(urllib.request.urlopen('http://127.0.0.1:'+p+'/healthz'))))" > /tmp/health.json 2>&1
+cat /tmp/health.json
+
+# 3. Logs for the running deployment (--since disables streaming; the full
+#    deployment id is required)
+railway logs --service production --deployment <full-id> --since 30m > /tmp/log 2>&1
+grep -E "Tokens read from database|Refreshing|Socket Mode client|Bolt app|CRITICAL|ERROR|Mounting volume" /tmp/log
+
+# 4. Token row, rotation marker and advisory locks
+cat > /tmp/token_state.py <<'PY'
+import os, psycopg2
+c = psycopg2.connect(os.environ["DATABASE_URL"])
+cur = c.cursor()
+cur.execute("SELECT to_char(updated_at,'YYYY-MM-DD HH24:MI:SS'), right(refresh_token,3) FROM fortnox_tokens WHERE id=1")
+print("tokens:", cur.fetchone())
+cur.execute("SELECT state, host, detail, to_char(finished_at,'YYYY-MM-DD HH24:MI:SS') FROM fortnox_token_rotation WHERE id=1")
+print("marker:", cur.fetchone())
+cur.execute("SELECT count(*) FROM pg_locks WHERE locktype='advisory'")
+print("advisory_locks_held:", cur.fetchone()[0])
+c.close()
+PY
+railway ssh --service production -- python - < /tmp/token_state.py > /tmp/token_state.out 2>&1
+cat /tmp/token_state.out
+
+# 5. Volume state (production should have none; Postgres keeps its own)
+railway volume list --json > /tmp/vol.json 2>&1
+python3 - <<'PY'
+import json
+for v in json.load(open("/tmp/vol.json"))["volumes"]:
+    print(v["name"], "|", v.get("serviceName"), "|", v["status"], "|", v["mountPath"])
+PY
+```
+
+Healthy production (v1.0.6+):
+
+- newest deployment is `SUCCESS` at the commit that is `origin/main`
+- `/healthz` → `status: ok`, `socket_connected: true`, `version` matches
+  `src/__init__.py`, `last_token_refresh` within the last 50 minutes or since
+  the last deploy
+- logs contain `Tokens read from database`, `Socket Mode client:
+  websocket-client`, `Bolt app is running`; **no** `Mounting volume`
+- volume list: `fortnox_slack_bot-volume | None | Ready | /data` (detached)
+  and `postgres-volume | Postgres | Ready | /var/lib/postgresql/data`
+- `railway ssh --service production -- ls /data` → *No such file or directory*
+- token row `updated_at` advances on each production deploy and every ~50 min;
+  marker `done`; `advisory_locks_held: 0`
+
+Staging answers the same health/deployment checks but is read-only: only
+production's token row advances (`TOKEN_STORAGE_READONLY=true`).
+
+Deploy notes:
+
+- Every deploy rebuilds and does one startup token rotation, so deploys are
+  safe but not free. Docs-only commits deploy too.
+- A volume attach/detach creates its **own** replacement deployment. An
+  immediate `railway redeploy` answers *"latest deployment … cannot be
+  redeployed"*; wait for the volume deployment instead.
+- After pushing `main`, the production deployment appears within seconds and
+  moves `BUILDING → DEPLOYING → SUCCESS` (no volume: tens of seconds).
 
 ---
 
