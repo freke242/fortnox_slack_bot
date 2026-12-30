@@ -1,6 +1,6 @@
 # 026 — Switch Socket Mode to the `websocket_client` adapter (phase 1)
 
-**Status:** In progress (staging soak; production still on 1.0.3)
+**Status:** Done (promoted early after the 2026-12-30 production outage)
 **Priority:** P1
 **Type:** Dependency / client swap
 **Phase:** 1
@@ -114,6 +114,20 @@ All four cases were run against the built image with the adapter:
 
 - [x] `websocket-client` pinned; import switched; startup logs the client.
 - [x] All four drill cases green, including sustained-drop recovery.
-- [ ] Staging: 72 h, no wedge, no watchdog trip on a healthy idle connection.
-- [ ] Production on the adapter; one real rotation/day observed.
-- [ ] [021](021-socket-mode-wedge-root-cause.md) updated: Plan A shipped, Plan B unused.
+- [x] Staging soak: **26 h** (36% of 72 h), cut short deliberately on
+      2026-12-30 when v1.0.3's builtin client wedged and caused a 2 h 33 m
+      production outage. During the soak the adapter recovered **5 real
+      Slack disconnects** in under a second each, with no watchdog trip.
+- [x] Production on the adapter; startup rotation observed at
+      2026-12-30 09:50 UTC (`Socket Mode client: websocket-client`).
+- [x] [021](021-socket-mode-wedge-root-cause.md) updated: Plan A shipped,
+      Plan B unused.
+
+## Promotion note (2026-12-30)
+
+Promoted ahead of the 72 h soak because production was down for 2 h 33 m:
+the v1.0.3 builtin client wedged at 07:10, the platform SIGTERM'd the
+container at 07:11, and no replacement started (volume/start failure,
+[024](024-consider-dropping-data-volume.md)). At 07:12 staging received the
+same Slack-side connection loss and recovered in 0.47 s on this adapter — a
+direct A/B. Production now runs v1.0.4 (tag `v1.0.4`, commit `c904d63`).

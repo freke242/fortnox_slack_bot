@@ -25,7 +25,11 @@ from src.fortnox_client import (
     FortnoxRateLimitError,
     FortnoxTimeoutError,
 )
-from src.token_manager import TokenManager
+from src.token_manager import (
+    RotationLockUnavailable,
+    TokenManager,
+    should_adopt_stored,
+)
 from src.socket_watchdog import run_watchdog, threshold_seconds
 from src.process_restart import (
     ExecBudgetExceeded,
@@ -97,10 +101,49 @@ health_state = HealthState(
 token_reloader = None
 _current_handler = None
 _health_server = None
+# Version (updated_at) of the stored token pair this process last saw. Used by
+# the rotation guard to adopt a pair another process persisted (ticket 027).
+_last_seen_updated_at = None
 
 
 # Sentinel value to distinguish a dead/invalid token from a transient network error
 _TOKEN_DEAD = object()
+
+
+def _adopt_if_rotated_by_another_process(reason="scheduled"):
+    """
+    Adopt the stored pair when another process rotated it after our last read.
+
+    Called only while holding the cross-process rotation lock, so this is the
+    final word: if the row changed, another deployment already spent the
+    single-use refresh token and calling Fortnox now would answer
+    ``invalid_grant`` (ticket 027).
+    """
+    global current_access_token, fortnox_client, _last_seen_updated_at
+
+    tokens, updated_at = token_manager.read_tokens_with_updated_at()
+    if not tokens or not should_adopt_stored(_last_seen_updated_at, updated_at):
+        return False
+
+    logger.info(
+        "🔄 Another process rotated the Fortnox token (%s) - adopting the "
+        "stored pair instead of refreshing again",
+        reason,
+    )
+    current_access_token = tokens["access_token"]
+    _last_seen_updated_at = updated_at
+    fortnox_client = FortnoxClient(
+        access_token=current_access_token,
+        client_secret=os.environ.get("FORTNOX_CLIENT_SECRET"),
+    )
+    try:
+        fortnox_client.initialize_price_lists()
+    except Exception as e:
+        logger.warning(f"⚠️  Could not initialize price lists: {e}")
+        logger.warning("Bot will use SalesPrice as fallback for kegs")
+    health_state.mark_token_reload()
+    logger.info(f"   Token tail: ...{current_access_token[-4:]}")
+    return True
 
 
 def refresh_fortnox_token(reason="scheduled"):
@@ -129,7 +172,24 @@ def refresh_fortnox_token(reason="scheduled"):
         logger.warning("⚠️  Token refresh already in progress, skipping duplicate attempt")
         return False
     try:
-        return _do_refresh_fortnox_token(reason=reason)
+        try:
+            with token_manager.rotation_guard() as acquired:
+                if not acquired:
+                    logger.warning(
+                        "⏭️  Another process is refreshing the Fortnox token - "
+                        "skipping this attempt"
+                    )
+                    return False
+                if _adopt_if_rotated_by_another_process(reason):
+                    return True
+                return _do_refresh_fortnox_token(reason=reason)
+        except RotationLockUnavailable as e:
+            logger.error(
+                "❌ Cannot take the Fortnox rotation lock (%s) - refusing to "
+                "refresh until Postgres is reachable",
+                e,
+            )
+            return False
     finally:
         _refresh_lock.release()
 
@@ -151,7 +211,7 @@ def _save_rotated_tokens(
     refresh token at this point, so this window is the one that can lose the
     grant. A failed write is a CRITICAL event, not a warning.
     """
-    global fortnox_client, current_access_token
+    global fortnox_client, current_access_token, _last_seen_updated_at
 
     save_started = time.monotonic()
     saved = token_manager.save_tokens(new_access_token, new_refresh_token)
@@ -180,6 +240,12 @@ def _save_rotated_tokens(
         return False
 
     token_manager.mark_rotation_done()
+
+    # Remember the version we just wrote so the next refresh does not adopt
+    # our own rotation as if another process had made it (ticket 027).
+    _, _written_updated_at = token_manager.read_tokens_with_updated_at()
+    if _written_updated_at is not None:
+        _last_seen_updated_at = _written_updated_at
 
     # Update in-memory token and rebuild the client with the new token.
     current_access_token = new_access_token
@@ -1154,6 +1220,11 @@ if __name__ == "__main__":
         if not token_manager.initialize_from_env():
             logger.warning("⚠️  Could not initialize token file from environment")
             logger.warning("    Attempting to use existing token file...")
+
+        # Version of the stored pair for the rotation guard (ticket 027): if an
+        # old deployment rotates during startup, this process adopts it
+        # instead of spending the refresh token a second time.
+        _, _last_seen_updated_at = token_manager.read_tokens_with_updated_at()
         
         # Skip token refresh and background scheduler in read-only mode
         if token_manager.readonly:

@@ -33,9 +33,9 @@ the `token_system` branch (`e360473`).
 
 | Phase | Scope | Tickets |
 |---|---|---|
-| 0 | Deploy-safe shutdown: SIGTERM handler, `setpriv` entrypoint, drain 45 s, re-exec hardening | [025](025-deploy-safe-shutdown.md) |
-| 1 | Replace the wedging Socket Mode client | [026](026-websocket-client-adapter.md) |
-| 2a | Make rotation single-writer before the volume goes | [027](027-single-writer-token-rotation.md) |
+| 0 | Deploy-safe shutdown: SIGTERM handler, `setpriv` entrypoint, drain 45 s, re-exec hardening — **v1.0.3** | [025](025-deploy-safe-shutdown.md) |
+| 1 | Replace the wedging Socket Mode client — **v1.0.4** | [026](026-websocket-client-adapter.md) |
+| 2a | Make rotation single-writer before the volume goes — **v1.0.5** | [027](027-single-writer-token-rotation.md) |
 | 2b | Remove the `/data` volume and its handover failure mode | [024](024-consider-dropping-data-volume.md) |
 | 3 | External heartbeat + redeploy worker | [022](022-external-dead-mans-switch.md) |
 | — | Root cause once an SDK release exists | [021](021-socket-mode-wedge-root-cause.md) |
@@ -69,18 +69,17 @@ the `token_system` branch (`e360473`).
 | [023](023-watchdog-in-process-reexec.md) | Watchdog restarts the process in place (v1.0.2) | P1 | Done |
 | [024](024-consider-dropping-data-volume.md) | Consider dropping the `/data` volume | P2 | Open |
 | [025](025-deploy-safe-shutdown.md) | Deploy-safe shutdown and re-exec hardening (phase 0) | P1 | Done |
-| [026](026-websocket-client-adapter.md) | Switch Socket Mode to the `websocket_client` adapter (phase 1) | P1 | In progress |
-| [027](027-single-writer-token-rotation.md) | Single-writer token rotation (advisory lock) (phase 2a) | P1 | Open |
+| [026](026-websocket-client-adapter.md) | Switch Socket Mode to the `websocket_client` adapter (phase 1) | P1 | Done |
+| [027](027-single-writer-token-rotation.md) | Single-writer token rotation (advisory lock) (phase 2a) | P1 | Done |
 
 ## Progress
 
-- Done: 20 / 27
-- In progress: 2 (004 live replace, 026 staging soak)
-- Open: 4 (021 upstream SDK fix, 022 external switch, 024 volume,
-  027 rotation lock)
+- Done: 22 / 27
+- In progress: 1 (004 live replace)
+- Open: 3 (021 upstream SDK fix, 022 external switch, 024 volume)
 - Blocked: 1 (020: project tokens cannot query workspace usage)
 - P0 remaining: 1 (004 awaiting a fresh grant)
-- P1 remaining: 2 (021, 027)
+- P1 remaining: 1 (021)
 - P2 remaining: 3 (020 credential model, 022 second net, 024 volume)
 
 ## How to update a ticket

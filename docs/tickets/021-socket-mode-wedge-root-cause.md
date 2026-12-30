@@ -94,8 +94,9 @@ the same property PR #2269 brings to `builtin`. One dependency
 both from PyPI.
 
 **Shipped in v1.0.4 (2026-12-29)**: all four drill cases green, including a
-90 s sustained cut with automatic recovery and no watchdog trip. Staging
-soak running; production stays on v1.0.3 until it completes.
+90 s sustained cut with automatic recovery and no watchdog trip. Promoted to
+production on 2026-12-30 after the builtin client caused another 2 h 33 m
+outage; staging had survived the same Slack disruption on the adapter.
 
 ### Plan B — version-guarded local patch (only if Plan A fails)
 

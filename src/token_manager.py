@@ -12,6 +12,7 @@ import json
 import hashlib
 import logging
 import socket
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Dict
@@ -19,6 +20,31 @@ from contextlib import contextmanager
 import threading
 
 logger = logging.getLogger(__name__)
+
+# Session-level Postgres advisory lock that makes "decide + refresh + save"
+# a single-writer critical section across processes (ticket 027). The key is
+# "FORT" in hex so it is recognisable in pg_locks; do not reuse it.
+ROTATION_LOCK_KEY = 0x464F5254
+LOCK_WAIT_SECONDS = 10.0
+LOCK_POLL_SECONDS = 0.2
+
+
+class RotationLockUnavailable(RuntimeError):
+    """Postgres could not be reached, so the refresh was not attempted."""
+
+
+def should_adopt_stored(last_seen_updated_at, current_updated_at):
+    """
+    True when another process persisted a newer token pair.
+
+    ``updated_at`` is the version of the stored row (or the file mtime for
+    file storage). A different value than the one this process last saw means
+    a rotation happened elsewhere, so the stored pair should be adopted
+    instead of calling Fortnox again with a spent refresh token.
+    """
+    if current_updated_at is None:
+        return False
+    return current_updated_at != last_seen_updated_at
 
 # Database configuration
 DATABASE_URL = os.getenv('DATABASE_URL')
@@ -97,16 +123,21 @@ class TokenManager:
     This prevents staging/local from writing tokens - only production manages refresh.
     
     Thread Safety:
-    - Database: PostgreSQL handles concurrency
+    - Database: PostgreSQL handles concurrency; token rotation additionally
+      takes a cross-process advisory lock (``rotation_guard``) so two
+      deployments can never spend the same single-use refresh token.
     - File: Uses threading.Lock for file operations
     """
     
-    def __init__(self, connection_factory=None):
+    def __init__(self, connection_factory=None, lock_factory=None):
         self.file_lock = threading.Lock()
         self.storage_type = "database" if USE_DATABASE else "file"
         self.readonly = TOKEN_STORAGE_READONLY
         # Injectable for tests; production always uses get_db_connection.
         self._db = connection_factory or get_db_connection
+        # Dedicated connection for the session-level advisory lock. It must
+        # stay open for the whole refresh, so it cannot use get_db_connection.
+        self._lock_factory = lock_factory or self._default_lock_connection
         
         storage_mode = "read-only" if self.readonly else "read/write"
         logger.info(f"TokenManager initialized: {self.storage_type} storage ({storage_mode})")
@@ -448,6 +479,139 @@ class TokenManager:
         if marker and marker_is_stale(marker, timeout_seconds=timeout_seconds):
             return marker
         return None
+
+    # ------------------------------------------------------------------
+    # Cross-process rotation lock (ticket 027)
+    #
+    # Removing the /data volume means two deployments can run at once, and
+    # Fortnox refresh tokens are single-use. "Read, decide, refresh, save"
+    # must therefore be one critical section across processes. A Postgres
+    # session-level advisory lock does that, and releases itself if the
+    # holder dies (Postgres reaps the backend).
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _default_lock_connection():
+        if not USE_DATABASE:
+            raise RuntimeError("Database not configured")
+        conn = psycopg2.connect(DATABASE_URL)
+        # The lock is session-level; autocommit avoids holding an idle
+        # transaction open for the whole HTTP call.
+        conn.autocommit = True
+        return conn
+
+    def read_tokens_with_updated_at(self):
+        """
+        Return ``(tokens, updated_at)`` from durable storage.
+
+        ``updated_at`` is the version of the stored pair: the database column,
+        or the file mtime for file storage. Two processes can compare their
+        cached version with this one to tell whether another rotation landed.
+        Returns ``(None, None)`` when nothing is stored or the read fails.
+        """
+        if self.storage_type == "database":
+            return self._read_db_row()
+
+        tokens = self._read_from_file()
+        try:
+            updated_at = self.token_file.stat().st_mtime if tokens else None
+        except OSError:
+            updated_at = None
+        return tokens, updated_at
+
+    def _read_db_row(self):
+        """Read tokens plus their version from Postgres. Never raises."""
+        try:
+            with self._db() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("""
+                        SELECT access_token, refresh_token, updated_at
+                        FROM fortnox_tokens
+                        WHERE id = 1
+                    """)
+                    row = cur.fetchone()
+        except Exception as e:
+            logger.error(f"Failed to read tokens from database: {e}")
+            return None, None
+
+        if not row:
+            return None, None
+        if isinstance(row, dict):
+            return (
+                {
+                    "access_token": row["access_token"],
+                    "refresh_token": row["refresh_token"],
+                },
+                row["updated_at"],
+            )
+        access_token, refresh_token, updated_at = row
+        return (
+            {"access_token": access_token, "refresh_token": refresh_token},
+            updated_at,
+        )
+
+    def _try_lock(self, conn, wait_seconds):
+        """Poll ``pg_try_advisory_lock`` until acquired or the wait expires."""
+        deadline = time.monotonic() + max(0.0, wait_seconds)
+        while True:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT pg_try_advisory_lock(%s)", (ROTATION_LOCK_KEY,)
+                )
+                row = cur.fetchone()
+            if row and row[0]:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(LOCK_POLL_SECONDS)
+
+    @contextmanager
+    def rotation_guard(self, *, wait_seconds=LOCK_WAIT_SECONDS):
+        """
+        Hold the cross-process rotation lock for one refresh.
+
+        Yields True when this process may refresh, False when another process
+        kept the lock for longer than ``wait_seconds`` (the caller must then
+        skip, not refresh). Raises ``RotationLockUnavailable`` when Postgres
+        cannot be reached - fail closed, because a refresh without a durable
+        write is exactly the grant loss this prevents.
+
+        Read-only and file storage never lock: only production rotates, and
+        the file path is single-process local development.
+        """
+        if self.readonly or self.storage_type != "database":
+            yield True
+            return
+
+        conn = None
+        try:
+            conn = self._lock_factory()
+            acquired = self._try_lock(conn, wait_seconds)
+        except Exception as e:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            raise RotationLockUnavailable(str(e)) from e
+
+        if not acquired:
+            conn.close()
+            yield False
+            return
+
+        try:
+            yield True
+        finally:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT pg_advisory_unlock(%s)", (ROTATION_LOCK_KEY,)
+                    )
+            except Exception as e:
+                logger.warning(f"Could not release the rotation lock: {e}")
+            finally:
+                conn.close()
 
     def initialize_from_env(self) -> bool:
         """

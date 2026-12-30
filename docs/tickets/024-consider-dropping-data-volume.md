@@ -6,9 +6,10 @@
 **Related:** [022](022-external-dead-mans-switch.md) (retry a failed start),
 [021](021-socket-mode-wedge-root-cause.md) (wedge),
 [023](023-watchdog-in-process-reexec.md) (re-exec, no container restart)
-**Depends on:** [027](027-single-writer-token-rotation.md) — the volume is
-what currently makes token rotation single-writer; removing it without the
-advisory lock creates a double-spend window during deploys.
+**Depends on:** [027](027-single-writer-token-rotation.md) — **done in
+v1.0.5** (advisory lock + post-lock re-read). The volume was what currently
+made token rotation single-writer; the lock now provides that, so this ticket
+can proceed.
 
 ## Idea
 

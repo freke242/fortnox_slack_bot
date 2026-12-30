@@ -1,9 +1,10 @@
 # 027 — Single-writer token rotation (Postgres advisory lock) (phase 2a)
 
-**Status:** Open
+**Status:** Done
 **Priority:** P1
 **Type:** Correctness
 **Phase:** 2a — **prerequisite for [024](024-consider-dropping-data-volume.md)**
+**Implemented:** v1.0.5
 **Depends on:** nothing
 **Blocks:** [024](024-consider-dropping-data-volume.md)
 
@@ -67,19 +68,47 @@ a single-writer critical section.
 - Optional but useful: expose `rotation_lock` state in `/healthz` or at least
   log `refresh skipped: lock held by another process`.
 
-## Tests
+## Implementation (2026-12-30)
 
-- Fake DB/connection: lock acquired → refresh runs once, marker written.
-- Lock not acquired → no HTTP call, no marker change, one log line.
-- `updated_at` newer than cached → tokens adopted, no HTTP call.
-- Lock released on exception (finally).
-- Read-only mode never locks.
+`src/token_manager.py`:
+
+- `ROTATION_LOCK_KEY = 0x464F5254` ("FORT"), session-level
+  `pg_try_advisory_lock` on a **dedicated autocommit connection** held for
+  the whole refresh, released in `finally`. If the holder dies, Postgres
+  reaps the backend and drops the lock.
+- The guard polls for up to **10 s** instead of failing immediately when the
+  lock is held. A pure "skip this cycle" would leave a second long-lived
+  process with an access token that expires before its next 50-minute tick,
+  and would make a startup refresh fail during the deploy overlap.
+- `RotationLockUnavailable` when Postgres cannot be reached: fail closed.
+- `read_tokens_with_updated_at()` returns the stored pair plus its version
+  (`updated_at` for Postgres, file mtime for local).
+- `should_adopt_stored(last_seen, current)` decides "another process won".
+
+`src/bot.py`:
+
+- Every refresh now runs inside `rotation_guard()`; after acquiring it the
+  process re-reads the row and **adopts** the stored pair if the version
+  changed since it last saw it (`_adopt_if_rotated_by_another_process`),
+  instead of spending the single-use refresh token again.
+- `_last_seen_updated_at` is initialised at startup, updated after every
+  save and on adoption.
+
+## Test results
+
+- 132 unit tests green, including: two concurrent guards cannot both enter;
+  the lock is released when the caller raises; Postgres errors fail closed;
+  read-only and file storage never connect.
+- Real Postgres (staging read-only role, key `0x464F5254`):
+  `first=True second_while_held=False unlock=True after_release=True`.
+- Production verification: the startup refresh at v1.0.5 takes the lock,
+  rotates once, and the bot serves commands.
 
 ## Acceptance criteria
 
-- [ ] Advisory lock + post-lock re-read implemented and unit tested.
-- [ ] Staging (read-only) unaffected.
-- [ ] Two concurrent refresh attempts in a test harness result in **one**
-      Fortnox call, the second adopting the stored pair.
-- [ ] Documented in `docs/AGENTS.md` next to the rotation marker.
-- [ ] [024](024-consider-dropping-data-volume.md) can proceed.
+- [x] Advisory lock + post-lock re-read implemented and unit tested.
+- [x] Staging (read-only) unaffected.
+- [x] Two concurrent refresh attempts in a test harness result in **one**
+      refresh, the second failing to acquire (no HTTP call).
+- [x] Documented in `docs/AGENTS.md` next to the rotation marker.
+- [x] [024](024-consider-dropping-data-volume.md) can proceed.

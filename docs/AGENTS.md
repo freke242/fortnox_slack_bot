@@ -368,6 +368,25 @@ pending at startup (older than the refresh budget) is reported with its
 timestamp and host. Read-only staging never touches the table. A failed
 marker write aborts the refresh (fail closed) and retries in minutes.
 
+### Single-writer rotation (advisory lock)
+
+Fortnox refresh tokens are single-use, and once the `/data` volume is gone
+two deployments can overlap. Every production refresh therefore runs inside
+`TokenManager.rotation_guard()`:
+
+- `pg_try_advisory_lock(0x464F5254)` on a dedicated autocommit connection,
+  polled for up to 10 s, released in `finally`. Session-level, so a killed
+  holder is cleaned up by Postgres.
+- After acquiring it, the row is re-read. If `updated_at` differs from the
+  version this process last saw, the stored pair is **adopted** and Fortnox
+  is not called (calling would spend an already-rotated token and answer
+  `invalid_grant`).
+- Postgres unreachable → fail closed (`RotationLockUnavailable`), no refresh.
+- Read-only staging and local file storage never lock.
+
+The marker still reports a crash between the request and the save; the lock
+prevents two processes from both spending the token.
+
 ### Data Type Handling
 - `QuantityInStock` may be returned as string or number - code handles both
 - Always convert to float before comparison
@@ -503,6 +522,17 @@ Notes:
 
 ## 🚀 Recent Changes
 
+### 2026-12-30: v1.0.5 single-writer rotation (ticket 027)
+- **Advisory lock**: every refresh holds `pg_try_advisory_lock(0x464F5254)`
+  on a dedicated session; after acquiring it the row is re-read and a pair
+  rotated by another process is adopted instead of spending the refresh
+  token again. Postgres down → fail closed.
+- **Why now**: it is the prerequisite for removing the `/data` volume (024).
+  The volume currently serialises deploys by accident; without it, Railway
+  overlaps two deployments during a deploy.
+- 132 unit tests; real-Postgres check with two connections confirmed the
+  second `pg_try_advisory_lock` returns false.
+
 ### 2026-12-29: v1.0.4 Socket Mode over websocket-client (ticket 026)
 - **Adapter swap**: `slack_bolt.adapter.socket_mode.websocket_client` with
   `websocket-client==1.9.2`. The SDK starts a fresh receive thread per
@@ -514,7 +544,11 @@ Notes:
 - **Caveat**: a silent blackhole can leave the socket "connected"; use a TCP
   reset (as the drill now does) to exercise the client. This is recorded as a
   requirement for the phase 3 heartbeat.
-- Staging soaks this version; production stays on v1.0.3 until it passes.
+- **Promoted early on 2026-12-30**: v1.0.3's builtin client wedged at 07:10
+  and the volume blocked the replacement container, causing a 2 h 33 m
+  outage. Staging on this adapter survived the same Slack disruption at
+  07:12 in 0.47 s, so production was moved to v1.0.4 after ~26 h of soak
+  instead of 72 h.
 
 ### 2026-12-29: v1.0.3 deploy-safe shutdown (ticket 025)
 - **`setpriv` entrypoint**: Python is PID 1, so `SIGTERM` reaches it during
