@@ -453,10 +453,10 @@ on_error invoked (… error: BrokenPipeError, message: [Errno 32] Broken pipe)
   The process must be replaced; in-process reconnects will not recover.
 - Root cause and the permanent fix: [tickets/021](tickets/021-socket-mode-wedge-root-cause.md).
 - v1.0.1+ trips the watchdog and DMs the admin after 180 s. v1.0.2+
-  re-executes the process in place, so the container stays up and no
-  `Mounting volume` line appears. A stopped container means the fallback was
-  used and the platform did not restart it; see "Restart policy must be
-  `ALWAYS`" above.
+  re-executes the process in place, so the container stays up. Since v1.0.6
+  production has no `/data` volume at all, so there is no mount to wait for.
+  A stopped container means the fallback was used and the platform did not
+  restart it; see "Restart policy must be `ALWAYS`" above.
 
 Otherwise:
 
@@ -521,6 +521,23 @@ Notes:
 ---
 
 ## 🚀 Recent Changes
+
+### 2026-12-30: v1.0.6 production `/data` volume removed (ticket 024)
+- Postgres was already authoritative; the volume only held a 4 KB mirror of
+  the single token row and could hang a container start at
+  `Mounting volume`. The production service now starts with no volume.
+- `scripts/sync_tokens.sh` reads the row with a read-only `psycopg2` query
+  over `railway ssh` and writes a mode-600 local file. It never calls Fortnox.
+- `railway volume detach` **creates its own deployment** to replace the
+  volume-mounting container. An immediate `railway redeploy` fails with
+  *"latest deployment … cannot be redeployed"* — that is expected; wait for
+  the detach deployment instead.
+- Verified: `/data` absent, zero `Mounting volume` lines, rotation at
+  10:07:11 (`last_refresh_ms=467`), marker `done`, `advisory_locks_held=0`,
+  detach deploy `SUCCESS` in ~20 s (was 2–2.5 min with the handover).
+- The volume object (`91bdb808-…`, detached) is kept for rollback; its file
+  is stale (the 10:06 refresh token was spent at 10:07), so it is not a
+  backup. Delete it deliberately after a couple of weeks.
 
 ### 2026-12-30: v1.0.5 single-writer rotation (ticket 027)
 - **Advisory lock**: every refresh holds `pg_try_advisory_lock(0x464F5254)`

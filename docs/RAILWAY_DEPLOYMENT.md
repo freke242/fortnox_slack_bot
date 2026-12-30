@@ -240,7 +240,7 @@ therefore fails without touching the working one.
 
 ### Restoring tokens on a fresh environment
 
-With empty storage (new database or volume) the bot seeds itself from
+With empty storage (new database) the bot seeds itself from
 `FORTNOX_ACCESS_TOKEN` / `FORTNOX_REFRESH_TOKEN` on boot. No flag needed. Logs
 show `Initializing ... storage from environment variables...`.
 

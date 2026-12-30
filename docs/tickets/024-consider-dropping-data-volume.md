@@ -1,8 +1,9 @@
 # 024 — Consider dropping the `/data` volume from production
 
-**Status:** Open
+**Status:** Done
 **Priority:** P2
 **Type:** Infrastructure / decision
+**Implemented:** v1.0.6
 **Related:** [022](022-external-dead-mans-switch.md) (retry a failed start),
 [021](021-socket-mode-wedge-root-cause.md) (wedge),
 [023](023-watchdog-in-process-reexec.md) (re-exec, no container restart)
@@ -94,17 +95,60 @@ only about deploys and any future manual restart.
    seconds, like staging).
 7. Keep the volume object for a couple of weeks, then delete it explicitly.
 
+## Decision
+
+**Drop it.** Since v1.0.5 the advisory lock (027) serialises rotation without
+the volume, and the volume's only remaining function was to turn a routine
+container start into a possible hang. Postgres already holds the only live
+pair. The 4 KB file was a stale mirror, not a backup: it is only as fresh as
+the last save, and every save spends the previous refresh token.
+
+## Implementation (2026-12-30)
+
+1. Confirmed the live pair before touching anything: DB
+   `updated_at = 09:56:58`, volume file refresh tail `...a60` — identical.
+2. Rewrote `scripts/sync_tokens.sh` to run a read-only `psycopg2` query over
+   `railway ssh` and print JSON; it never calls Fortnox. Tested against
+   production **before** the detach (`...a60`, mode 600).
+3. Saved `/data/fortnox_tokens.json` aside (mode 600) and refreshed the copy
+   to the 10:06 rotation (`...55a`) immediately before detaching.
+4. Released v1.0.6 (Postgres-only docs + new sync script), staging verified
+   `1.0.6 ok True`, promoted to `main`, tagged. Production ran one last
+   deploy with the volume (`Mounting volume`, rotation at 10:06:18).
+5. `railway volume detach -v 91bdb808-… --yes`: detaching **creates its own
+   deployment** (`795ad5eb`), which replaced the volume-mounting container.
+   `railway redeploy` then answers *"latest deployment … cannot be
+   redeployed"* because that deployment is already building. No manual
+   redeploy is needed; wait for the detach deployment.
+6. Verified the new container: `/data` does not exist, **0** `Mounting
+   volume` lines, `Tokens read from database (updated: 10:06:18)`, startup
+   rotation at 10:07:11 (`last_refresh_ms=467`, save 75 ms), socket connected,
+   PID 1 = python. DB row `updated_at = 10:07:11` tail `...c8e`, marker
+   `done`/`production`/`startup`, `advisory_locks_held = 0`.
+7. Deploy speed: the detach deployment reached `SUCCESS` in ~20 s
+   (`BUILDING` → `DEPLOYING` → `SUCCESS` over two 10 s polls), versus
+   2–2.5 min with the volume handover.
+
+A one-off automation checks the first 50-minute scheduled refresh
+(~10:57 UTC) against `/healthz` and the `updated_at` row.
+
 ## Rollback
 
-Reattach the volume to the service and redeploy. The file on it still holds
-the token pair from the last save; the DB remains authoritative either way.
+Reattach the volume (`railway volume attach`) and redeploy. The file on it is
+from 10:06 and its refresh token was spent at 10:07, so it is **not** a token
+backup; the Postgres row is authoritative. Keep the volume object for two
+weeks, then delete it deliberately.
 
 ## Acceptance criteria
 
-- [ ] Decision recorded: keep or drop, with the reason.
-- [ ] If dropped: `sync_tokens.sh` works from Postgres; volume detached and
-      the service starts without `Mounting volume`.
-- [ ] Token rotation still verified after the change (`/healthz`
-      `last_refresh_ms`, DB `updated_at` advancing).
-- [ ] Volume object retained for rollback and deleted deliberately later.
-- [ ] `docs/RAILWAY_DEPLOYMENT.md` and `docs/AGENTS.md` updated.
+- [x] Decision recorded: drop, because the advisory lock replaces the
+      volume's serialisation and the file was only a mirror.
+- [x] `sync_tokens.sh` works from Postgres; volume detached and the service
+      starts without `Mounting volume`.
+- [x] Token rotation verified after the change (`/healthz`
+      `last_refresh_ms=467`, DB `updated_at` advanced 09:56:58 → 10:06:18 →
+      10:07:11).
+- [x] Volume object retained for rollback (`91bdb808-f52d-464e-a7c4-849be17573fa`,
+      detached, 52 MB); delete deliberately later.
+- [x] `docs/RAILWAY_DEPLOYMENT.md`, `docs/POSTGRESQL_TOKEN_STORAGE.md`,
+      `docs/RAILWAY_VOLUME_SETUP.md` and `docs/AGENTS.md` updated.

@@ -880,6 +880,11 @@ exec su -s /bin/sh botuser -c "cd /app && exec python -m src.bot"
 
 #### Volume Setup
 
+> **Historical (v1.0.6, 2026-12-30).** Production no longer mounts a volume;
+> Postgres is the authoritative token store (see
+> [tickets/024](tickets/024-consider-dropping-data-volume.md)). The volume
+> code paths below remain for local/file mode and rollback.
+
 **Create Volume:**
 1. Railway dashboard → New → Volume
 2. Name: `fortnox-tokens`
